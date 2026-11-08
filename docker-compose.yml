@@ -1,24 +1,30 @@
-# 一条命令跑起来：docker compose up -d --build
+# 一条命令跑起来：docker compose -p zhiyuan-space up -d --build
 #
 # 数据持久化用**命名卷**而不是 bind mount：
 #   Windows/macOS 上把宿主机目录挂进容器跑 SQLite，WAL 文件会踩到权限与文件锁问题
 #   （表现为 database is locked / unable to open database file）。
-# 独立 project 名（默认会取目录名 personal-space）。
-# 本机 `D://project//vs//web_test//personal-space` 下的 postgres/redis/rustfs/onlyoffice
-# 容器**恰好同名**，不隔离的话 `docker compose down --remove-orphans` 会把它们一起删掉。
-name: zhispace
+#
+# 为什么把 project / 容器 / 卷三件套全部显式命名：
+#   本机还有一套 `D:\project\vs\web_test\personal-space` 的 compose 项目，目录名同样是
+#   personal-space。若沿用默认 project name（= 目录名），两边会重名：
+#     - 在这边跑 `docker compose down --remove-orphans` 会把对方的
+#       postgres / redis / rustfs / onlyoffice 容器一起删掉；
+#     - `docker compose ps` 也会列出对方的容器，极易误判。
+name: zhiyuan-space
 
 services:
   app:
     build:
       context: .
       dockerfile: Dockerfile
-    image: personal-space:latest
-    container_name: personal-space
+    image: zhiyuan-space:latest
+    container_name: zhiyuan-space-app
     ports:
-      - "8000:8000"
+      # 宿主 8010 → 容器 8000。不使用 8000 是为了避开同机另一套环境
+      # （它将来起自己的 app 时大概率也要占 8000），也避免与本机手工 uvicorn 抢端口。
+      - "8010:8000"
     volumes:
-      # /app/data = SQLite + 占位文件 + 缩略图 + 导出；删卷即重置（docker compose down -v）
+      # /app/data = SQLite + 占位文件 + 缩略图 + 导出；删卷即重置（down -v）
       - app-data:/app/data
     environment:
       TZ: Asia/Shanghai
@@ -38,3 +44,5 @@ services:
 
 volumes:
   app-data:
+    # 显式卷名，不依赖 project 前缀拼接
+    name: zhiyuan-space-data

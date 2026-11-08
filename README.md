@@ -8,45 +8,55 @@
 
 ## 三种启动方式
 
-| 方式 | 适用 | 命令 |
-|---|---|---|
-| **Docker（推荐部署）** | 交付/演示/换机器，一条命令、环境隔离 | `docker compose up -d --build` |
-| **本地源码（生产口径）** | 本机直接跑，产物落 `app/static/dist` | `cd frontend && npm ci && npm run build && cd ..` 然后 `uvicorn app.main:app --port 8000` |
-| **本地开发** | 改前端代码即时生效 | 终端 1 `cd frontend && npm run watch`；终端 2 `uvicorn app.main:app --reload --port 8000` |
+| 方式 | 适用 | 端口 | 命令 |
+|---|---|---|---|
+| **Docker（推荐部署）** | 交付/演示/换机器，一条命令、环境隔离 | **8010** | `docker compose -p zhiyuan-space up -d --build` |
+| **本地源码（生产口径）** | 本机直接跑，产物落 `app/static/dist` | 8000 | `cd frontend && npm ci && npm run build && cd ..` 然后 `uvicorn app.main:app --port 8000` |
+| **本地开发** | 改前端代码即时生效 | 8000 | 终端 1 `cd frontend && npm run watch`；终端 2 `uvicorn app.main:app --reload --port 8000` |
 
-三种方式打开的都是 <http://127.0.0.1:8000/> —— 后端把 `app/static/dist/index.html` 交给浏览器，
-前端路由接管全部页面。
+打开 <http://127.0.0.1:8010/>（Docker）或 <http://127.0.0.1:8000/>（本地）—— 后端把
+`app/static/dist/index.html` 交给浏览器，前端路由接管全部页面。
+
+> **为什么 Docker 映射 8010 而不是 8000**：本机还有另一套 compose 环境
+> （`D:\project\vs\web_test\personal-space`，跑着 postgres/redis/rustfs/onlyoffice），
+> 它将来起自己的 app 时大概率也要占 8000；错开端口后两边可以同时跑、互不干扰。
 
 > 首次跑必须构建前端，否则页面路径会返回 **503 `APP_NOT_BUILT`**（提示"前端产物缺失"），
 > 这是故意的：比"白屏 + 控制台一堆 404"好排查得多。Docker 方式下这一步在镜像构建里自动完成。
 
 ## Docker 部署
 
-```powershell
-docker compose up -d --build      # 构建并后台启动
-docker compose ps                 # 等 STATUS 变成 healthy（约 20–30 秒）
-docker compose logs -f app        # 看首启日志（建表 + seed 摘要）
+```text
+docker compose -p zhiyuan-space up -d --build   # 构建并后台启动
+docker compose -p zhiyuan-space ps              # 等 STATUS 变成 healthy（约 20–30 秒）
+docker compose -p zhiyuan-space logs -f app     # 看首启日志（建表 + seed 摘要）
 ```
+
+> **务必带 `-p zhiyuan-space`**（`docker-compose.yml` 顶层也有 `name:` 兜底）。
+> 本机另有一套**目录名同为 `personal-space`** 的 compose 项目，不带 project 名会让两套环境混在一起：
+> `docker compose ps` 会列出对方的容器，`docker compose down --remove-orphans` 会把对方的
+> postgres/redis/rustfs/onlyoffice **一起删掉**。
+> 三件套已全部显式命名：project `zhiyuan-space`、容器 `zhiyuan-space-app`、卷 `zhiyuan-space-data`。
 
 **镜像分两阶段**：`node:22-alpine` 里 `npm ci && npm run build` 产出 `dist`，
 再拷进 `python:3.12-slim` 运行时 —— 最终镜像**不含 Node / node_modules / tests / docs**，
 以非 root（uid 10001）运行，内置 `HEALTHCHECK`（标准库 urllib 探 `/healthz`，不需要 curl）。
 
-**数据持久化**：`zhispace_app-data` 命名卷挂在容器的 `/app/data`（SQLite + 占位文件 + 缩略图 + 导出）。
+**数据持久化**：`zhiyuan-space-data` 命名卷挂在容器的 `/app/data`（SQLite + 占位文件 + 缩略图 + 导出）。
 之所以用命名卷而不是 bind mount：Windows/macOS 上把宿主机目录挂进容器跑 SQLite，
 WAL 会踩到权限与文件锁（`database is locked` / `unable to open database file`）。
 
 | 操作 | 命令 | 说明 |
 |---|---|---|
-| 看数据卷位置 | `docker volume inspect zhispace_app-data` | `Mountpoint` 就是宿主机路径 |
-| **重置演示数据** | `docker compose down -v && docker compose up -d` | `-v` 删卷；卷删掉后首启会重新建表 + seed |
-| 改会话密钥（**生产必须**） | 改 `docker-compose.yml` 的 `PS_SECRET_KEY` 后 `docker compose up -d` | 改完所有旧会话失效，用户需重新登录 |
-| 只重启不丢数据 | `docker compose restart` | 数据在卷里，重启/`down`+`up` 都不丢 |
-| 换端口 | 改 `ports` 左边，如 `"8080:8000"` | 容器内始终 8000 |
+| 看数据卷位置 | `docker volume inspect zhiyuan-space-data` | `Mountpoint` 就是宿主机路径 |
+| **重置演示数据** | `docker compose -p zhiyuan-space down -v && docker compose -p zhiyuan-space up -d` | `-v` 删卷；卷删掉后首启会重新建表 + seed |
+| 改会话密钥（**生产必须**） | 改 `docker-compose.yml` 的 `PS_SECRET_KEY` 后 `docker compose -p zhiyuan-space up -d` | 改完所有旧会话失效，用户需重新登录 |
+| 只重启不丢数据 | `docker compose -p zhiyuan-space restart` | 数据在卷里，重启/`down`+`up` 都不丢 |
+| 换端口 | 改 `ports` 左边，如 `"8011:8000"` | 容器内始终 8000 |
 
 **健康检查的含义**：`HEALTHCHECK` 每 30 秒 `GET /healthz`，返回 `{"ok":true,"db":true,"seed":"v2"}`
 才算健康；`start-period` 20 秒是留给首次建表 + 注入种子（约 36 用户 / 380 文件节点 / 1,284 条审计链）的。
-`docker compose ps` 里 `unhealthy` 通常意味着卷没有写权限或代码启动失败，看 `logs` 第一条 traceback。
+`docker compose -p zhiyuan-space ps` 里 `unhealthy` 通常意味着卷没有写权限或代码启动失败，看 `logs` 第一条 traceback。
 
 > **构建缓存提示**：依赖分两层装（先 `COPY pyproject.toml` 装 Python 依赖、先 `COPY package*.json` 装 npm 依赖），
 > 只改业务代码时不会重装依赖；`.dockerignore` 排除了 `app/static/dist/`，
