@@ -22,6 +22,7 @@ from app.services import audit as auditsvc
 from app.services import file as filesvc
 from app.services import permission as permsvc
 from app.services import quota as quotasvc
+from app.services import stats as statsvc
 from app.services import storage as storagesvc
 from app.security import humanize_bytes
 
@@ -98,41 +99,124 @@ async def list_files(
     sort: str = "-mtime",
     q: str = "",
     type: str | None = None,
+    space: int | None = None,
+    trash: int = 0,
     user: User = Depends(api_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """目录列举（列表/网格、排序、搜索、类型过滤）。"""
-    otype, oid = await _guard_owner(db, user, owner_type, owner_id, permsvc.VIEW)
-    if folder:
+    """目录列举（列表/网格、排序、搜索、类型过滤、共享空间、回收站）。
+
+    - `space={id}` 时切到共享空间视图（权限走 `permission.require_space`）；
+    - `trash=1` 时列回收站，`masks` 只保留 `can_delete`，并附 `trash_banner`；
+    - `masks` / `root` / `spaces` / `sort_options` / `view` 是 SPA 新增的语义字段，
+      把原 `web/drive.py` 里的权限位与根路径搬到接口层。
+    """
+    trash_mode = bool(trash)
+    space_obj = None
+    if space:
+        space_obj = await permsvc.require_space(db, int(space), user, permsvc.VIEW)
+        otype, oid = OWNER_SPACE, int(space)
+        mask = await permsvc.space_mask(db, int(space), user)
+        root_label = space_obj.name
+        root_href = f"/drive?space={space}&folder="
+    else:
+        otype, oid = await _guard_owner(db, user, owner_type, owner_id, permsvc.VIEW)
+        mask = permsvc.ALL_ACTIONS
+        root_label = "云空间"
+        root_href = "/drive?folder="
+
+    if folder and not trash_mode:
         node = await permsvc.require_node(db, folder, user, permsvc.VIEW)
-        if node.owner_type != otype or node.owner_id != oid:
+        if node.owner_type != otype or node.owner_id != oid or not node.is_dir:
             raise NotFoundError()
-    data = await filesvc.dir_view(
-        db, otype, oid, folder, sort=sort, q=q, type_=type, mode=view
-    )
-    return json_ok(
-        {
-            "items": [
-                {
-                    "id": item.node.id,
-                    "name": item.node.name,
-                    "is_dir": bool(item.node.is_dir),
-                    "icon": item.icon,
-                    "size": int(item.node.size or 0),
-                    "size_text": item.size_text,
-                    "time_text": item.time_text,
-                    "status_label": item.status_label,
-                    "shared": item.shared,
-                    "child_count": item.child_count,
-                    "href": f"/drive?folder={item.node.id}" if item.node.is_dir else "",
-                }
-                for item in data.items
-            ],
-            "breadcrumb": data.breadcrumb,
-            "total": data.total,
-            "quota": await _quota_payload(db, otype, oid),
+
+    if trash_mode:
+        data = await filesvc.dir_view(
+            db,
+            otype,
+            oid,
+            None,
+            mode="list",
+            trash=True,
+            root_label=f"{root_label} / 回收站",
+            root_href=root_href,
+        )
+        masks = {
+            "can_upload": False,
+            "can_edit": False,
+            "can_delete": bool(mask & permsvc.DELETE),
+            "can_share": False,
         }
-    )
+    else:
+        data = await filesvc.dir_view(
+            db,
+            otype,
+            oid,
+            folder,
+            sort=sort,
+            q=q,
+            type_=type,
+            mode=view if view in ("list", "grid") else "list",
+            root_label=root_label,
+            root_href=root_href,
+        )
+        masks = {
+            "can_upload": bool(mask & permsvc.UPLOAD),
+            "can_edit": bool(mask & permsvc.EDIT),
+            "can_delete": bool(mask & permsvc.DELETE),
+            "can_share": bool(mask & permsvc.RESHARE),
+        }
+
+    quota_view = await quotasvc.account(db, otype, oid)
+    spaces = await statsvc.spaces_of_user(db, user.id)
+    payload: dict[str, Any] = {
+        "items": [
+            {
+                "id": item.node.id,
+                "name": item.node.name,
+                "is_dir": bool(item.node.is_dir),
+                "icon": item.icon,
+                "size": int(item.node.size or 0),
+                "size_text": item.size_text,
+                "time_text": item.time_text,
+                "status_label": item.status_label,
+                "shared": item.shared,
+                "child_count": item.child_count,
+                "mime_label": item.mime_label,
+                "origin_text": item.origin_text,
+                "days_left": item.days_left,
+                "href": f"/drive?folder={item.node.id}" if item.node.is_dir else "",
+            }
+            for item in data.items
+        ],
+        "breadcrumb": data.breadcrumb,
+        "total": data.total,
+        "quota": quota_view.as_dict(),
+        "masks": masks,
+        "root": {
+            "label": root_label,
+            "href": root_href,
+            "space_id": int(space) if space else None,
+            "owner_type": otype,
+            "owner_id": oid,
+        },
+        "spaces": [
+            {
+                "id": item.id,
+                "name": item.name,
+                "member_count": int(item.member_count or 0),
+            }
+            for item in spaces
+        ],
+        "sort_options": filesvc.sort_options("-mtime" if trash_mode else sort),
+        "view": data.mode,
+        "trash": trash_mode,
+    }
+    if trash_mode:
+        payload["trash_banner"] = f"回收站内文件仍占用配额 {quota_view.trash_text}，清空后释放"
+        payload["trash_count"] = len(data.items)
+    return json_ok(payload)
+
 
 
 @router.get("/files/{node_id}")
@@ -161,6 +245,9 @@ async def file_detail(
             "shared_label": node.shared_label or "",
             "image_w": node.image_w,
             "image_h": node.image_h,
+            "thumb_url": (
+                f"/thumb/{node.id}" if node.thumb_key and not node.is_dir else ""
+            ),
             "breadcrumb": crumbs,
         }
     )

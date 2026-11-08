@@ -20,6 +20,50 @@ uv run --no-project --python .venv/Scripts/python.exe -m uvicorn app.main:app --
 > 注意：本机 `python -m pip` 无网络，**不要使用 pip**。需要装包时用
 > `uv pip install --python .venv/Scripts/python.exe <pkg>`。
 
+## Vue 3 SPA（前端改造中）
+
+前端已从「Jinja SSR + 原生 JS 岛屿」迁往 **Vite + Vue 3 + Vue Router + Pinia**，
+代码在 `frontend/`，构建产物直接落到 `app/static/dist/`。
+
+```powershell
+cd frontend
+npm run build          # 一次性构建 → ../app/static/dist（index.html + assets/*.js|css）
+npm run watch          # 持续构建（改代码自动落 dist）
+npm run dev            # 可选：5173 dev server + 代理到 8000（见下方"三条铁律"）
+```
+
+开发期的两种方式：
+
+| 方式 | 命令 | 说明 |
+|---|---|---|
+| 推荐（快、可热更） | `npm run dev` + 另开终端起 8000 | 5173 提供页面，`/api` `/thumb` `/static` 反向代理到 8000 |
+| 生产口径自检 | `npm run build` + `npm run preview` | 用构建产物验证，等价于 B7 之后的线上形态 |
+
+> **B7 之前** `/space`、`/drive` 等路径仍由旧 SSR 路由提供（本轮不删旧代码），
+> SPA 入口暂由 5173 承担；等 B7 删除 `web/` 并接上 `dist/index.html` 的 fallback 后，
+> 即可只留 8000 单一来源（届时以 `npm run watch` 为主路径）。
+
+**三条铁律（违反必出难查故障）**
+
+1. **`vite.config.js` 的 `base` 与 `createWebHistory` 的 base 故意不一致**：
+   `base` 只管资源（build 时 `/static/dist/`），路由 base 永远写死 `'/'`。
+   若把 `import.meta.env.BASE_URL` 传给 `createWebHistory`，生产路由会变成
+   `/static/dist/space`，**刷新即 404**。
+2. **代理 `changeOrigin: false`**：`security.same_origin()` 比的是 `Origin` 的 host 与请求
+   `Host`；改成 `true` 会让所有写请求（含登录 POST）403。
+3. **`/api/*` 永不返回 3xx**：未登录 401 JSON、无权限 403 JSON、登录密码错 200 + `{ok:false}`。
+   若 API 302 到登录页，`fetch` 会拿到 200 的 HTML → `response.json()` 解析失败 →
+   表现为「登录后整站白屏」而网络面板全是 200。
+
+**样式与格式化**
+
+- `app/static/css/{tokens,app,admin}.css` **一行不改、不打包**，由 `frontend/index.html` 用绝对路径
+  `<link>` 引入；`frontend/src/styles/spa.css` 只放 SPA 独有样式（首屏骨架、过渡、骨架条）。
+- 前端**不做时间与体积格式化**：一律渲染后端给的 `*_text` 字段（`smart_time` / `file_time` /
+  `used_text` / `expiry_text` …）。演示时钟锚定 `2026-10-18 17:00`，用 `new Date()` 算"3 分钟前"
+  会得到真实时间，`328 / 12.4 GB / 下午好` 会全部对不上。
+- 不引入 UI 组件库（Element Plus / Naive 等）：设计系统已手写好，再加一套会打架。
+
 ## 演示账号
 
 | 账号 | 邮箱 | 说明 |
@@ -88,19 +132,21 @@ Remove-Item -Recurse -Force data
 app/
   main.py          create_app()：lifespan（建目录/建表/seed）、静态挂载、异常处理器、模板过滤器
   config.py        品牌常量、DB/存储路径、演示时钟（2026-10-18 17:00 +08:00）
-  deps.py          依赖注入：get_db / current_user / current_admin / ctx() / render()
+  deps.py          依赖注入：get_db / current_user / require_user / current_admin / api_* / ctx() / render()
   security.py      argon2 密码哈希、会话签名、Cookie、同源校验、限流计数
   errors.py        AppError 及 404/403/422/409 子类
   db/              base（声明基类/演示时钟/dump_json）、session（WAL 引擎）、seed、seed_content
   models/          23 张表：user / note / file / space / share / ops / admin
   services/        quota（配额记账）、audit（哈希链 + G4 查询导出）、file / note / space /
                    share / permission / stats（D1 + G1）/ admin（G2）/ review（G3·G5）
-  web/             auth / dashboard / drive / notes / spaces / public / admin / review / audit
-  api/             misc / file / note / space / admin（含审计校验与导出）
-  templates/       base.html、admin/base.html、macros.html、tokens.html、
-                   auth/ space/ drive/ notes/ spaces/ share/ admin/ errors/
+  web/             （B7 待删）auth / dashboard / drive / notes / spaces / public / admin / review / audit
+  api/             SPA 用 JSON 接口：auth（bootstrap/login/logout）/ misc（dashboard）/ file / note /
+                   space / admin / share
+  templates/       （B7 待删）base.html、admin/base.html、macros.html、tokens.html、各页面模板
   static/css/      tokens.css（唯一允许 HEX）、app.css、admin.css（全部 .admin-shell 作用域）
-  static/js/       shell.js、drive.js、notes.js、share.js、admin.js、review.js、audit.js
+  static/js/       （B7 待删）shell.js、drive.js、notes.js、share.js、admin.js、review.js、audit.js
+  static/dist/     Vite 构建产物（gitignore），入口 index.html + assets/
+frontend/          Vue 3 SPA 源码（vite.config.js / index.html / src/{api,stores,components,layouts,router,styles,utils,views}）
 data/              app.db（SQLite WAL）、files/（占位文件）、thumbs/、exports/
 ```
 
@@ -112,8 +158,12 @@ data/              app.db（SQLite WAL）、files/（占位文件）、thumbs/�
 4. 时间一律走演示时钟：`app_time()` 返回固定锚点，落库为 naive UTC，展示统一 `to_local()`（UTC+8）。
 5. 模板过滤器：`|num`（千分位）、`|filesize`（12.4 GB）、`|dt`（2026-10-18 17:00）、
    `|clock`（17:02:11）、`|reltime`（12 分钟前）、`|smart`、`|filetime`、`|pct`。
-6. 前端零 CDN、零打包：字体走系统回退，JS 为原生 ES module。
-7. `?viewport=390` 走强制移动布局（`<html data-vp="390">` + `<body class="vp-mobile">` 双通道）。
+6. 前端零 CDN；SPA 用 Vue 3 + Vite（不引 UI 组件库），旧原生 ES module 岛屿在 B7 前保留。
+7. `?viewport=390` 走强制移动布局（`<html data-vp="390">` + `<body class="vp-mobile">` 双通道）；
+   SPA 下由 `frontend/index.html` 内联脚本 + `router.afterEach` 两处同步。
+8. `/api/*` **永不返回 3xx**：未登录 401、无权限 403、登录密码错 200 + `{ok:false}`。
+   `deps.require_user` / `deps.current_admin` 只在页面路由上 302，内部已按 `request.url.path`
+   兜底（`/api/` 前缀一律抛 401/403），即使误挂到 API 也不会退化成 302。
 
 ## 审计哈希链
 

@@ -20,6 +20,9 @@ from app.api import api_user, json_err, json_ok  # noqa: E402
 
 router = APIRouter()
 
+# 演示版：无 `?note=` 时默认打开种子主角笔记（PRD §6.5 / B06 验收 1）
+PROTAGONIST_NOTE_ID = 1
+
 
 async def _payload(request: Request) -> dict[str, Any]:
     """容错读取 JSON 体。"""
@@ -57,6 +60,13 @@ async def list_notes(
     """列表 + 标签计数 + 搜索（标题与正文）。"""
     items = await notesvc.list_notes(db, user.id, tag=tag or None, q=q or None, page=page)
     tags_map = await notesvc.tags_for_notes(db, [item.id for item in items])
+
+    # `active_default_id`：把「无 ?note= 时默认打开主角笔记 id=1，不存在则回落到最近编辑」
+    # 这条演示规则从 web/notes.py 显式搬到这里；前端逻辑 `note ?? active_default_id ?? items[0]?.id`
+    default_note = await notesvc.get_note(db, user.id, PROTAGONIST_NOTE_ID)
+    if default_note is None and items:
+        default_note = items[0]
+
     return json_ok(
         {
             "items": [_card(item, tags_map.get(item.id, [])) for item in items],
@@ -64,6 +74,7 @@ async def list_notes(
             "tag": tag,
             "q": q,
             "page": page,
+            "active_default_id": default_note.id if default_note is not None else None,
         }
     )
 
@@ -134,6 +145,8 @@ async def save_note(
             "excerpt": note.excerpt,
             "title": note.title,
             "meta_line": await notesvc.meta_line(db, note),
+            # 响应即最新渲染：SPA 右侧阅读区直接用，省一次详情往返
+            "html": notesvc.render_markdown(note.content_md),
         }
     )
 

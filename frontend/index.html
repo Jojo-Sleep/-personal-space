@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>知远空间</title>
+
+    <!--
+      设计系统 CSS：三份原文件留在 app/static/css/，用**绝对路径**引入。
+      Vite 不改写、不打包（见 docs/04-VUE-MIGRATION.md §4.3）。
+      ⚠️ 这三行绝不能出现在任何 import 里，否则 @import 顺序与 url() 相对路径会全乱。
+    -->
+    <link rel="stylesheet" href="/static/css/tokens.css" />
+    <link rel="stylesheet" href="/static/css/app.css" />
+    <link rel="stylesheet" href="/static/css/admin.css" />
+    <link rel="icon" href="/static/img/favicon.svg" type="image/svg+xml" />
+
+    <!-- 首屏防闪白 + ?viewport=390 强制移动布局（必须早于模块脚本执行） -->
+    <script>
+      (function () {
+        try {
+          var matched = document.cookie.match(/(?:^|;\s*)zs_theme=([^;]+)/)
+          if (matched) {
+            var value = decodeURIComponent(matched[1])
+            if (value === 'dark' || value === 'light') {
+              document.documentElement.dataset.theme = value
+            }
+          }
+        } catch (error) {
+          /* Cookie 不可用（隐身模式等）时保持默认浅色 */
+        }
+        try {
+          var viewport = new URLSearchParams(location.search).get('viewport')
+          if (viewport === '390') {
+            document.documentElement.dataset.vp = '390'
+            document.documentElement.classList.add('vp-mobile')
+            document.body && document.body.classList.add('vp-mobile')
+          }
+        } catch (error) {
+          /* 老浏览器不支持 URLSearchParams 时忽略 */
+        }
+      })()
+    </script>
+
+    <!-- 首屏 loading：纯内联 CSS，不依赖任何外部文件，Vue 挂载后由 main.js 移除 -->
+    <style>
+      #boot {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 18px;
+        min-height: 100vh;
+        background: #f7f8fa;
+        color: #14161a;
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
+          'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+      }
+      #boot .boot__brand {
+        font-size: 22px;
+        font-weight: 600;
+        letter-spacing: -0.02em;
+      }
+      #boot .boot__dots {
+        display: flex;
+        gap: 8px;
+      }
+      #boot .boot__dots span {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: #9aa1ac;
+        animation: boot-pulse 1.1s ease-in-out infinite;
+      }
+      #boot .boot__dots span:nth-child(2) {
+        animation-delay: 0.16s;
+      }
+      #boot .boot__dots span:nth-child(3) {
+        animation-delay: 0.32s;
+      }
+      #boot .boot__hint {
+        font-size: 11px;
+        color: #5c6370;
+        letter-spacing: 0.01em;
+      }
+      @keyframes boot-pulse {
+        0%,
+        100% {
+          opacity: 0.25;
+          transform: translateY(0);
+        }
+        50% {
+          opacity: 1;
+          transform: translateY(-3px);
+        }
+      }
+      [v-cloak] {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="boot" role="status" aria-live="polite">
+      <span class="boot__brand">知远空间</span>
+      <span class="boot__dots"><span></span><span></span><span></span></span>
+      <span class="boot__hint">正在加载 · 文件、笔记与共享空间</span>
+    </div>
+
+    <div id="app" v-cloak></div>
+
+    <noscript>
+      <div style="max-width: 560px; margin: 80px auto; padding: 24px">
+        <h1 style="font-size: 22px; margin-bottom: 12px">需要开启 JavaScript</h1>
+        <p style="line-height: 1.7">
+          本站已改为单页应用，需要浏览器执行 JavaScript 才能显示文件、笔记与共享空间。
+          请在浏览器设置中开启 JavaScript 后刷新；如果这是一个分享链接，请联系分享者获取原始链接。
+        </p>
+      </div>
+    </noscript>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

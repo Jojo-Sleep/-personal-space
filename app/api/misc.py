@@ -23,7 +23,7 @@ from app.services import stats
 router = APIRouter()
 
 # 这些常量从 app.api 取，避免与本包初始化顺序耦合
-from app.api import api_user, json_err, json_ok  # noqa: E402
+from app.api import api_user, json_err, json_ok, quota_payload  # noqa: E402
 
 
 async def _payload(request: Request) -> dict[str, Any]:
@@ -168,6 +168,87 @@ async def create_todo(
             "id": todo.id,
             "title": todo.title,
             "progress": {"done": done_count, "total": total},
+        }
+    )
+
+
+@router.get("/dashboard")
+async def dashboard(
+    request: Request,
+    user: User = Depends(api_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """D1/M1 首页全量聚合（`services.stats.overview` 的逐字段序列化）。
+
+    前端**不做任何时间/体积格式化**：`size_text` / `time_text` / `date_line`
+    全部由服务层按演示时钟（`app_time()`）算好，否则 328 / 12.4 GB / 下午好 会对不上。
+    """
+    data = await stats.overview(db, user)
+    return json_ok(
+        {
+            "greeting": data.greeting,
+            "display_name": data.display_name,
+            "date_line": data.date_line,
+            "stats": [
+                {
+                    "key": card.key,
+                    "label": card.label,
+                    "value": card.value,
+                    "suffix": card.suffix,
+                    "icon": card.icon,
+                    "href": card.href,
+                }
+                for card in data.stats
+            ],
+            "recent_files": [
+                {
+                    "id": item.node.id,
+                    "name": item.node.name,
+                    "is_dir": bool(item.node.is_dir),
+                    "icon": item.icon,
+                    "size_text": item.size_text,
+                    "time_text": item.time_text,
+                    "status_label": item.status_label,
+                    "shared": bool(item.shared),
+                    "href": f"/drive?panel={item.node.id}",
+                }
+                for item in data.recent_files
+            ],
+            "todos": [
+                {"id": todo.id, "title": todo.title, "done": bool(todo.done)}
+                for todo in data.todos
+            ],
+            "todo_done": int(data.todo_done),
+            "todo_total": int(data.todo_total),
+            "recent_notes": [
+                {
+                    "id": item.note.id,
+                    "title": item.note.title,
+                    "excerpt": item.note.excerpt,
+                    "tags": list(item.tags),
+                    "time_text": item.time_text,
+                }
+                for item in data.recent_notes
+            ],
+            "activities": [
+                {
+                    "actor": item.actor,
+                    "text": item.text,
+                    "time_text": item.time_text,
+                    "icon": item.icon,
+                }
+                for item in data.activities
+            ],
+            "quota": quota_payload(data.quota),
+            "spaces": [
+                {
+                    "id": space.id,
+                    "name": space.name,
+                    "member_count": int(space.member_count or 0),
+                }
+                for space in data.spaces
+            ],
+            "file_total": int(data.file_total),
         }
     )
 

@@ -57,11 +57,18 @@ async def current_user(
 async def require_user(
     request: Request, user: User | None = Depends(current_user)
 ) -> User:
-    """要求登录；未登录 302 跳到 `/login`（带 next 保留原始路径）。
+    """要求登录。
 
-    页面路由用 302（浏览器最终拿到的是 GET 登录页）；`/api/*` 走 401，不用这里。
+    **页面路由**：未登录 302 跳到 `/login`（带 next 保留原始路径），浏览器最终拿到 GET 登录页。
+    **`/api/*` 路由**：绝不 302 —— 抛 401 JSON。原因见 §10 风险 4：`fetch` 会自动跟随 302，
+    拿到的是 200 的 HTML，前端 `response.json()` 解析失败，表现为"登录后整站白屏"而网络面板全是 200。
+    这层判断是**结构性保险**：即使将来有人误在 API 上挂了本依赖，也不会退化成 302。
     """
     if user is None:
+        if request.url.path.startswith("/api/"):
+            from app.api import ApiUnauthorized
+
+            raise ApiUnauthorized()
         target = "/login"
         if request.url.path not in ("/", "/login"):
             target = f"/login?next={request.url.path}"
@@ -70,23 +77,53 @@ async def require_user(
 
 
 async def current_admin(
-    user: User | None = Depends(current_user), db: AsyncSession = Depends(get_db)
+    request: Request,
+    user: User | None = Depends(current_user),
+    db: AsyncSession = Depends(get_db),
 ) -> AdminUser:
-    """解析后台身份：有 `admin_user` 行才放行；普通用户 302 回 `/space`（不泄露后台结构）。"""
+    """解析后台身份：有 `admin_user` 行才放行。
+
+    **页面路由**：未登录 302 `/login`、非后台身份 302 `/space`（不泄露后台结构）。
+    **`/api/*` 路由**：401（未登录）/ 403（无后台身份），不跳转 —— 与 `app.api.api_admin` 一致。
+    """
+    is_api = request.url.path.startswith("/api/")
     if user is None:
+        if is_api:
+            from app.api import ApiUnauthorized
+
+            raise ApiUnauthorized()
         raise HTTPException(status_code=302, headers={"Location": "/login"})
     result = await db.execute(select(AdminUser).where(AdminUser.user_id == user.id))
     admin = result.scalar_one_or_none()
     if admin is None:
+        if is_api:
+            from app.api import ApiForbidden
+
+            raise ApiForbidden()
         raise HTTPException(status_code=302, headers={"Location": "/space"})
     return admin
+
+
+async def media_user(
+    request: Request, user: User | None = Depends(current_user)
+) -> User:
+    """媒体资源（`/thumb/{id}`）的登录校验：**未登录一律 401 JSON**。
+
+    不走 `require_user` 的 302：`<img src="/thumb/7">` 跟随 302 会拿到 HTML 登录页，
+    浏览器只显示"破图"，网络面板里是 200，排查时几乎看不到线索；401 至少能在
+    控制台/网络面板一眼看出是"没登录"。
+    非成员/无权访问仍由 `permission.require_readable_node` 返回 **404**（不泄露存在性）。
+    """
+    if user is None:
+        from app.api import ApiUnauthorized
+
+        raise ApiUnauthorized()
+    return user
 
 
 def is_force_mobile(request: Request) -> bool:
     """`?viewport=390` 强制移动布局。"""
     return request.query_params.get("viewport") == FORCE_MOBILE_WIDTH
-
-
 def resolve_theme(request: Request, user: User | None = None) -> str:
     """主题优先级：Cookie → 用户偏好 → light（不跟系统主题）。"""
     cookie_value = request.cookies.get(settings.THEME_COOKIE)
@@ -154,6 +191,7 @@ __all__ = [
     "current_user",
     "current_admin",
     "require_user",
+    "media_user",
     "is_force_mobile",
     "resolve_theme",
     "flash_of",

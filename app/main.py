@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app import __version__
-from app.api import ApiUnauthorized, json_err
+from app.api import ApiForbidden, ApiUnauthorized, json_err
 from app.api import router as api_router
 from app.config import BASE_DIR, settings
 from app.db.base import (
@@ -197,6 +197,11 @@ def register_error_handlers(app: FastAPI) -> None:
         response = json_err("UNAUTHORIZED", "登录已失效，请重新登录", 401)
         clear_cookie(response, settings.SESSION_COOKIE)
         return response
+
+    @app.exception_handler(ApiForbidden)
+    async def forbidden_handler(request: Request, exc: ApiForbidden):
+        """接口层无后台身份：403 + code=FORBIDDEN，前端据此跳 /space（不是 302）。"""
+        return json_err("FORBIDDEN", "没有后台访问权限", 403)
 
 
 def register_filters() -> None:

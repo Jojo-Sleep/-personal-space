@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.deps import ctx, get_db, render, require_user
+from app.deps import ctx, get_db, media_user, render, require_user
 from app.errors import NotFoundError
 from app.models.file import OWNER_SPACE, OWNER_USER, FileNode
 from app.models.user import User
@@ -70,10 +70,12 @@ async def _panel_item(
 async def file_thumbnail(
     node_id: int,
     request: Request,
-    user: User = Depends(require_user),
+    user: User = Depends(media_user),
     db: AsyncSession = Depends(get_db),
 ):
     """图片缩略图（160px 高，seed 阶段用 Pillow 生成）。
+
+    登录态校验走 `media_user`：未登录 **401 JSON**（不是 302，避免 `<img>` 拿到 HTML 变成破图）。
 
     权限与文件下载一致走 `require_readable_node`：非成员看到的是 404 而不是 403。
     同时支持 `HEAD`（`curl -I` 探活只回响应头，不回正文）。
