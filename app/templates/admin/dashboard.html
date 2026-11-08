@@ -1,0 +1,133 @@
+{#- G1 运营总览：4 KPI + 队列健康度 + 7 天柱状 + 风险事件 + 各队列待处理 -#}
+{% extends "admin/base.html" %}
+{% from "macros.html" import icon with context %}
+
+{% block content %}
+{% if panel == "settings" %}
+<section class="card settings-panel">
+  <div class="card__head">
+    <h1 class="admin-page-head__title">系统设置</h1>
+    <span class="badge badge--muted">仅超级管理员可见</span>
+  </div>
+  <div class="card__body">
+    <p class="settings-panel__text">演示版说明：共享策略与系统设置 需接入 组织策略中心与审计存储，当前展示为占位逻辑。</p>
+    <dl class="settings-panel__list">
+      <div><dt>默认配额</dt><dd class="mono">20 GB</dd></div>
+      <div><dt>单文件上限</dt><dd class="mono">{{ upload_max_mb }} MB</dd></div>
+      <div><dt>回收站保留</dt><dd class="mono">30 天</dd></div>
+      <div><dt>审计日志保留</dt><dd class="mono">队列 90 天 · 涉举报 180 天</dd></div>
+    </dl>
+  </div>
+</section>
+{% else %}
+<header class="admin-page-head">
+  <div>
+    <h1 class="admin-page-head__title">运营总览</h1>
+    <p class="admin-page-head__sub">数据截至 {{ dashboard.captured_at }} · 每 5 分钟自动刷新</p>
+  </div>
+  <div class="admin-page-head__actions">
+    <select class="select admin-period" data-admin-period aria-label="统计区间">
+      <option value="7d" selected>{{ dashboard.period }} ›</option>
+      <option value="30d">近 30 天</option>
+    </select>
+    {% if can_export %}
+    <button type="button" class="btn btn--primary" data-export-report>导出报表</button>
+    {% else %}
+    <button type="button" class="btn btn--primary" disabled title="仅超级管理员可导出">导出报表</button>
+    {% endif %}
+  </div>
+</header>
+
+<section class="admin-kpi-grid" aria-label="核心指标">
+  {% for kpi in dashboard.kpis %}
+  <article class="card admin-kpi{% if kpi.tone == 'warn' %} admin-kpi--warn{% endif %}" data-kpi="{{ kpi.key }}">
+    <p class="admin-kpi__label">{{ kpi.label }}</p>
+    <p class="admin-kpi__value">{{ kpi.value }}{% if kpi.sub %}<span class="admin-kpi__sub"> · {{ kpi.sub }}</span>{% endif %}</p>
+    <p class="admin-kpi__delta{% if kpi.tone == 'warn' %} admin-kpi__delta--warn{% endif %}">{{ kpi.delta }}</p>
+  </article>
+  {% endfor %}
+</section>
+
+<div class="admin-grid-2">
+  <section class="card" aria-labelledby="health-title">
+    <div class="card__head">
+      <h2 class="card__title" id="health-title">审核队列健康度</h2>
+      <span class="badge badge--moss admin-health__sla">SLA 合规 {{ dashboard.health.sla_rate }}</span>
+    </div>
+    <div class="card__body">
+      <div class="admin-health">
+        <div class="admin-health__item">
+          <p class="admin-health__value mono">{{ dashboard.health.depth }}</p>
+          <p class="admin-health__label">当前队列深度</p>
+        </div>
+        <div class="admin-health__item">
+          <p class="admin-health__value mono">{{ dashboard.health.avg_minutes }} 分钟</p>
+          <p class="admin-health__label">平均首次审核时长</p>
+        </div>
+        <div class="admin-health__item admin-health__item--warn">
+          <p class="admin-health__value mono">{{ dashboard.health.sla_risk }} 条</p>
+          <p class="admin-health__label">2 小时内将超时</p>
+        </div>
+      </div>
+
+      <div class="barchart admin-chart" role="img" aria-label="近 7 天处理量">
+        {% for bar in dashboard.health.chart %}
+        <div class="barchart__col">
+          <div class="barchart__bar{% if bar.today %} barchart__bar--today{% endif %}"
+               style="height: {{ bar.height }}%" title="{{ bar.value }} 条"></div>
+          <span class="barchart__label">{{ bar.label }}</span>
+        </div>
+        {% endfor %}
+      </div>
+      <p class="admin-chart__legend meta">今日已处理 {{ dashboard.health.processed_today }} 条</p>
+    </div>
+  </section>
+
+  <section class="card" aria-labelledby="risk-title">
+    <div class="card__head"><h2 class="card__title" id="risk-title">近期风险事件</h2></div>
+    <div class="card__body">
+      <ul class="admin-risk-list">
+        {% for risk in dashboard.risks %}
+        <li class="admin-risk" data-risk-modal data-title="{{ risk.title }}" data-detail="{{ risk.detail }}" data-suggestion="{{ risk.suggestion }}">
+          <div class="admin-risk__head">
+            <span class="admin-risk__title truncate">{{ risk.title }}</span>
+            <span class="badge {% if risk.level == 'high' %}badge--ochre{% elif risk.level == 'medium' %}badge--ochre{% else %}badge--muted{% endif %}">{{ risk.level_label }}</span>
+          </div>
+          <p class="admin-risk__detail">{{ risk.detail }}</p>
+          <p class="admin-risk__meta mono">
+            <span>{{ risk.time_text }}</span>
+            <span aria-hidden="true">·</span>
+            <span>{{ risk.actor_text }}</span>
+          </p>
+        </li>
+        {% endfor %}
+      </ul>
+    </div>
+  </section>
+</div>
+
+<section class="card admin-queues" aria-labelledby="queues-title">
+  <div class="card__head">
+    <h2 class="card__title" id="queues-title">各队列待处理</h2>
+    <a class="btn btn--primary btn--sm admin-queues__cta" href="/admin/review">进入审核台</a>
+  </div>
+  <div class="card__body">
+    {% for row in dashboard.queues %}
+    <div class="queue-row" data-queue-link="/admin/review?queue={{ row.key }}">
+      <span class="queue-row__name">{{ row.name }}</span>
+      <span class="queue-row__count mono">{{ row.count }} 条</span>
+      <span class="queue-row__bar"><span class="queue-row__fill" style="width: {{ row.width }}%"></span></span>
+      <span class="queue-row__time{% if row.urgent %} queue-row__time--urgent{% endif %}">剩余 {{ row.slo_text }}</span>
+    </div>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script type="module">
+  import { initAdmin } from '/static/js/admin.js';
+  initAdmin({ page: 'dashboard', canExport: {{ 'true' if can_export else 'false' }} });
+</script>
+{% endblock %}

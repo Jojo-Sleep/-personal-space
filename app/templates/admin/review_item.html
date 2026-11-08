@@ -1,0 +1,72 @@
+{#- G5 移动审核：单列卡片（桌面居中，最大宽 520）+ 屏底 2×2 动作 -#}
+{% extends "admin/base.html" %}
+{% from "macros.html" import icon with context %}
+
+{% block content %}
+<div class="admin-mobile-review">
+  <header class="mobile-review-head">
+    <a class="btn btn--quiet btn--icon" href="/admin/review" aria-label="返回队列">{{ icon('chevron-left', 18) }}</a>
+    <span class="mobile-review-head__pos mono">第 {{ position }} / {{ total }} 条待处理</span>
+    <button type="button" class="btn btn--quiet btn--icon" data-placeholder data-feature="更多操作" data-dep="桌面端详情页" aria-label="更多">{{ icon('more', 18) }}</button>
+  </header>
+
+  <article class="card mobile-review-card">
+    <div class="mobile-review-card__head">
+      <span class="badge badge--ochre">{{ detail.queue_label }}</span>
+      <span class="mobile-review-wait mono">等待 {{ detail.wait_text }}</span>
+    </div>
+    <h1 class="mobile-review-title">{{ item.file_name }}</h1>
+    <p class="mobile-review-source">{{ item.owner_label }} · {{ item.uploader_label }} 上传 · {{ detail.signals[0] if detail.signals else '' }}</p>
+
+    <div class="admin-media mobile-review-media" data-media-root data-revealed="false">
+      <div class="admin-media__placeholder blurred" data-media-media>{{ icon('image', 26) }}</div>
+      <button type="button" class="admin-media__reveal" data-media-toggle>点击查看内容</button>
+    </div>
+
+    <p class="mobile-review-signal">{{ detail.signals[0] if detail.signals else '风险分 ' ~ item.risk_score }}</p>
+    <p class="mobile-review-history meta">上传者近 90 天：警告 {{ detail.history.warnings }} · 移除 {{ detail.history.removed }}</p>
+
+    <div class="mobile-review-reason">
+      <label class="field">
+        <span class="field__label">理由码</span>
+        <select class="select" data-reason-select aria-label="理由码">
+          <option value="">请选择理由码</option>
+          {% for reason in reasons %}
+          <option value="{{ reason.value }}"{% if reason.value == 'IP.3' %} selected{% endif %}>{{ reason.label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <p class="meta">理由码为必填项，用于事后追溯</p>
+    </div>
+  </article>
+
+  <div class="mobile-actions">
+    {% if can_decide %}
+    <button type="button" class="btn mobile-actions__ok" data-decide="approve">通过</button>
+    <button type="button" class="btn btn--ghost" data-decide="restrict">限制可见</button>
+    <button type="button" class="btn btn--primary" data-decide="delete">删除并通知</button>
+    <button type="button" class="btn btn--ghost" data-decide="escalate">升级</button>
+    {% else %}
+    <button type="button" class="btn" disabled>通过</button>
+    <button type="button" class="btn btn--ghost" disabled>限制可见</button>
+    <button type="button" class="btn btn--primary" disabled>删除并通知</button>
+    <button type="button" class="btn btn--ghost" disabled>升级</button>
+    {% endif %}
+  </div>
+  <button type="button" class="mobile-skip" data-skip {% if not can_decide %}disabled{% endif %}>跳过并看下一条 ›</button>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script type="module">
+  import { initReview } from '/static/js/review.js';
+  initReview({
+    currentId: {{ item.id }},
+    canDecide: {{ 'true' if can_decide else 'false' }},
+    queueKey: 'all',
+    mobile: true,
+    position: {{ position }},
+    total: {{ total }},
+  });
+</script>
+{% endblock %}

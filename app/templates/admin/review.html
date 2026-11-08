@@ -1,0 +1,160 @@
+{#- G3 内容审核：chips + 队列表 + 多选批量条 + 右 420 上下文面板 -#}
+{% extends "admin/base.html" %}
+{% from "macros.html" import icon, badge, empty with context %}
+
+{% block content %}
+<header class="admin-page-head">
+  <div>
+    <h1 class="admin-page-head__title">内容审核</h1>
+    <p class="admin-page-head__sub">待处理 {{ bar.pending }} 条 · 平均首审 {{ bar.avg_minutes }} 分钟 · SLA {{ bar.sla_rate }}</p>
+  </div>
+  <div class="admin-page-head__actions">
+    <span class="admin-hotkeys mono">A 通过 · R 删除 · E 升级 · ↑ 下一条</span>
+  </div>
+</header>
+
+<div class="admin-chips admin-chips--review">
+  {% for chip in chips %}
+  <a class="chip{% if chip.active %} chip--active{% endif %}"
+     href="/admin/review?queue={{ chip.key }}{% if query %}&q={{ query }}{% endif %}">{{ chip.label }}<span class="chip__count">{{ chip.count }}</span></a>
+  {% endfor %}
+</div>
+
+<div class="admin-split">
+  <div class="admin-split__main">
+    <section class="card admin-table-card">
+      <table class="table admin-review-table">
+        <thead>
+          <tr>
+            <th class="admin-col-check"></th>
+            <th>文件 / 信号</th>
+            <th class="admin-col-owner">归属与上传者</th>
+            <th class="admin-col-wait">等待</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in rows %}
+          {% set item = row.item %}
+          <tr class="admin-review-row{% if current and item.id == current.id %} admin-review-row--active{% endif %}"
+              data-review-row="{{ item.id }}" data-review-file="{{ item.file_name }}">
+            <td class="admin-col-check">
+              <input type="checkbox" class="admin-check" data-review-check="{{ item.id }}" aria-label="选择 {{ item.file_name }}">
+            </td>
+            <td>
+              <div class="admin-review-file">
+                <span class="badge {% if item.queue == 'ip' %}badge--ochre{% else %}badge--muted{% endif %}">{{ row.queue_label }}</span>
+                <a class="admin-review-name truncate" href="/admin/review?queue={{ queue_key }}&item={{ item.id }}">{{ item.file_name }}</a>
+              </div>
+              <p class="admin-review-signals mono">{{ row.signals[:2]|join(' · ') }}</p>
+            </td>
+            <td class="admin-col-owner">
+              <span class="admin-review-owner">{{ item.owner_label }}</span>
+              <span class="admin-review-uploader">{{ row.uploader }} 上传</span>
+            </td>
+            <td class="admin-col-wait">
+              <span class="admin-wait{% if row.urgent %} admin-wait--urgent{% endif %} mono">{{ row.wait_text }}</span>
+            </td>
+          </tr>
+          {% endfor %}
+          {% if not rows %}
+          <tr><td colspan="4">{{ empty('队列已清空 · 待处理 0 条', '可以返回总览看其它指标', 'check', '返回总览', '/admin') }}</td></tr>
+          {% endif %}
+        </tbody>
+      </table>
+    </section>
+
+    <div class="batch-bar" data-batch-bar hidden>
+      <span>已选 <strong data-batch-count>0</strong> 条</span>
+      <button type="button" class="btn btn--sm" data-batch-approve>批量通过</button>
+      <button type="button" class="btn btn--sm" data-batch-delete>批量删除并通知</button>
+      <span class="batch-bar__hint">批量操作同样强制填写理由码</span>
+    </div>
+  </div>
+
+  <aside class="panel--context admin-panel" aria-label="审核上下文">
+    {% if detail %}
+    {% set item = detail.row.item %}
+    <div class="admin-media" data-media-root data-revealed="false">
+      <div class="admin-media__placeholder blurred" data-media-media>
+        {{ icon('image', 30) }}
+      </div>
+      <button type="button" class="admin-media__reveal" data-media-toggle>媒体默认模糊 · 点击揭示</button>
+    </div>
+
+    <div class="admin-panel__filecard">
+      <h2 class="admin-panel__file">{{ item.file_name }}</h2>
+      <p class="admin-panel__meta mono">
+        {{ item.mime and 'PDF 文档' or '文件' }}
+        {% if item.size_bytes %} {{ (item.size_bytes / 1048576)|round(1) }} MB{% endif %}
+        · 上传于 {{ detail.created_text }}
+      </p>
+    </div>
+
+    <ul class="admin-panel__signals">
+      {% for signal in detail.signals %}
+      <li>{{ signal }}</li>
+      {% endfor %}
+      <li>风险分 {{ '%.2f'|format(item.risk_score) if item.risk_score is not none else '—' }}</li>
+    </ul>
+
+    <div class="admin-panel__history">
+      <p class="admin-panel__label">上传者历史 · 近 90 天</p>
+      <div class="admin-history-grid">
+        <div><p class="admin-history-grid__value mono">{{ detail.history.warnings }}</p><p class="admin-history-grid__label">警告</p></div>
+        <div><p class="admin-history-grid__value mono">{{ detail.history.removed }}</p><p class="admin-history-grid__label">内容被移除</p></div>
+        <div><p class="admin-history-grid__value mono">{{ detail.history.appeal_pct }}%</p><p class="admin-history-grid__label">申诉撤销率</p></div>
+      </div>
+      <p class="admin-panel__hint-ok">{{ detail.history.note }}</p>
+    </div>
+
+    <div class="admin-panel__decision">
+      <p class="admin-panel__label">做出决策</p>
+      <label class="field">
+        <span class="field__label">理由码（必填）</span>
+        <select class="select" data-reason-select aria-label="理由码">
+          <option value="">请选择理由码</option>
+          {% for reason in reasons %}
+          <option value="{{ reason.value }}"{% if reason.value == 'IP.3' %} selected{% endif %}>{{ reason.label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label class="field">
+        <span class="field__label">备注（可选，一并存入审计）</span>
+        <textarea class="textarea admin-note-input" rows="3" data-decision-note placeholder="补充说明，会写入审计日志"></textarea>
+      </label>
+
+      {% if can_decide %}
+      <div class="admin-decision-actions">
+        <button type="button" class="btn btn--ghost" data-decide="approve">通过并还原</button>
+        <button type="button" class="btn btn--ghost" data-decide="restrict">限制可见范围</button>
+        <button type="button" class="btn btn--primary" data-decide="delete">删除并通知</button>
+        <button type="button" class="btn btn--ghost" data-decide="escalate">升级专家复核</button>
+      </div>
+      {% else %}
+      <p class="inline-alert admin-readonly">只读角色不可执行审核操作</p>
+      <div class="admin-decision-actions">
+        <button type="button" class="btn btn--ghost" disabled>通过并还原</button>
+        <button type="button" class="btn btn--ghost" disabled>限制可见范围</button>
+        <button type="button" class="btn btn--primary" disabled>删除并通知</button>
+        <button type="button" class="btn btn--ghost" disabled>升级专家复核</button>
+      </div>
+      {% endif %}
+      <p class="admin-panel__foot-note meta">决策、理由码与内容快照将写入审计日志，保留 180 天</p>
+    </div>
+    {% else %}
+    {{ empty('队列已清空', '当前没有待处理条目', 'check') }}
+    {% endif %}
+  </aside>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script type="module">
+  import { initReview } from '/static/js/review.js';
+  initReview({
+    currentId: {{ current.id if current else 'null' }},
+    canDecide: {{ 'true' if can_decide else 'false' }},
+    queueKey: '{{ queue_key }}',
+  });
+</script>
+{% endblock %}

@@ -1,0 +1,65 @@
+{#- 全站基础模板：主题 / 标题 / flash / 占位说明层 / 页脚 ICP / shell.js -#}
+{% from "macros.html" import icon, flash as flash_macro  with context %}
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="{{ theme }}"{% if force_mobile %} data-vp="{{ viewport_width }}"{% endif %}>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>{% block title %}{{ page_title or app_name }}{% if page_title %} · {{ app_name }}{% endif %}{% endblock %}</title>
+  <meta name="description" content="{{ app_name }}：{{ app_tagline }}">
+  <meta name="color-scheme" content="light dark">
+  <link rel="icon" href="/static/img/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/css/tokens.css">
+  <link rel="stylesheet" href="/static/css/app.css">
+  {% block head_extra %}{% endblock %}
+  {#- 主题初始化：优先 Cookie，避免 SSR 与本地偏好不一致时的闪白（无外网，纯内联） -#}
+  <script>
+    (function () {
+      try {
+        var match = document.cookie.match(/(?:^|;\s*){{ theme_cookie }}=([^;]+)/);
+        if (!match) { return; }
+        var value = decodeURIComponent(match[1]);
+        if (value === 'dark' || value === 'light') {
+          document.documentElement.dataset.theme = value;
+        }
+      } catch (error) { /* 无 Cookie 权限时忽略 */ }
+    })();
+  </script>
+</head>
+<body class="{% block body_class %}{% endblock %}{% if force_mobile %} vp-mobile{% endif %}"{% if force_mobile %} data-vp="{{ viewport_width }}"{% endif %}>
+  <a class="skip-link" href="#main">跳到主要内容</a>
+  {{ flash_macro(flash) }}
+  {% block shell %}
+  <main class="page" id="main">
+    {% block content %}{% endblock %}
+  </main>
+  {% endblock %}
+
+  {#- 占位说明层：showPlaceholder(name, dep) 统一文案 -#}
+  <div class="placeholder-layer" id="placeholder-layer" hidden data-placeholder-layer>
+    <div class="placeholder-layer__card" role="dialog" aria-modal="true" aria-labelledby="placeholder-title">
+      <div class="placeholder-layer__head">
+        <h2 class="placeholder-layer__title" id="placeholder-title" data-placeholder-title>演示版说明</h2>
+        <button type="button" class="btn btn--quiet btn--sm" data-placeholder-close aria-label="关闭">关闭</button>
+      </div>
+      <p class="placeholder-layer__text" data-placeholder-text></p>
+      <div class="placeholder-layer__foot">
+        <button type="button" class="btn btn--primary btn--sm" data-placeholder-close>知道了</button>
+      </div>
+    </div>
+  </div>
+
+  {% block footer %}
+  <footer class="site-foot">
+    <span class="meta">{{ icp_text }}</span>
+    <span class="site-foot__sep" aria-hidden="true">·</span>
+    <span class="meta">{{ app_name }} v{{ app_version }}</span>
+    <span class="site-foot__sep" aria-hidden="true">·</span>
+    <span class="meta">演示环境 · 数据为种子数据</span>
+  </footer>
+  {% endblock %}
+
+  <script type="module" src="/static/js/shell.js"></script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

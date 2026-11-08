@@ -1,0 +1,139 @@
+{#- D1 个人空间首页 / M1 移动首页：欢迎区 + 4 统计卡 + 最近文件 7 + 待办 4 + 笔记 3 + 动态 3 -#}
+{% extends "base.html" %}
+{% from "macros.html" import icon, avatar, badge, progress, sidebar, topbar, mobile_tab, stat_card, empty  with context %}
+
+{% block title %}我的空间 · {{ app_name }}{% endblock %}
+{% block body_class %}page-dashboard{% endblock %}
+
+{% block shell %}
+<div class="app-shell">
+  {{ sidebar(current_user, dashboard.spaces, dashboard.quota, 'space', app_name) }}
+
+  <div class="app-main">
+    {{ topbar([{'name': '我的空间', 'href': '/space'}, {'name': '概览', 'href': '/space'}], current_user) }}
+
+    <main class="main" id="main">
+      {#- M1 顶部行：仅 <640 显示 #}
+      <div class="mob-head">
+        <a class="mob-head__user" href="/space">{{ avatar(current_user.display_name, current_user.avatar_color, 32) }}</a>
+        <p class="mob-head__greet">{{ dashboard.greeting }}，{{ dashboard.display_name }}</p>
+        <button type="button" class="btn btn--quiet btn--icon mob-head__bell" data-placeholder data-feature="通知中心" data-dep="站内信与推送服务" aria-label="通知">
+          {{ icon('bell', 18) }}<span class="mob-head__dot" aria-hidden="true"></span>
+        </button>
+      </div>
+
+      <section class="welcome">
+        <div class="welcome__text">
+          <h1 class="welcome__title">{{ dashboard.greeting }}，{{ dashboard.display_name }}</h1>
+          <p class="welcome__meta mono">{{ dashboard.date_line }}</p>
+        </div>
+        <div class="welcome__actions">
+          <button type="button" class="btn btn--primary" data-placeholder data-feature="上传文件" data-dep="B05 的文件上传能力">{{ icon('upload', 16) }}上传文件</button>
+          <button type="button" class="btn btn--ghost" data-placeholder data-feature="新建笔记" data-dep="B06 的笔记编辑器">{{ icon('plus', 16) }}新建笔记</button>
+          <button type="button" class="btn btn--ghost" data-placeholder data-feature="新建共享空间" data-dep="团队目录与邀请邮件服务">{{ icon('users', 16) }}新建共享空间</button>
+        </div>
+      </section>
+
+      <p class="mob-quota mono">今天有 {{ dashboard.todo_done }} 项待办 · 存储 {{ dashboard.quota.used_text }} / {{ dashboard.quota.capacity_text }}</p>
+
+      <section class="stat-grid" aria-label="概览统计">
+        {% for card in dashboard.stats %}{{ stat_card(card) }}{% endfor %}
+      </section>
+
+      <div class="dash-grid">
+        <section class="card recent-card" aria-labelledby="recent-title">
+          <div class="card__head">
+            <h2 class="card__title" id="recent-title">最近文件</h2>
+            <a class="card__link" href="/drive">按最近修改 ›</a>
+          </div>
+          <div class="card__body recent-list">
+            {% if dashboard.recent_files %}
+              {% for item in dashboard.recent_files %}
+              <a class="file-row" href="/drive?panel={{ item.node.id }}">
+                <span class="file-row__icon file-row__icon--{{ item.icon }}">{{ icon(item.icon, 18) }}</span>
+                <span class="file-row__name truncate">{{ item.node.name }}</span>
+                {% if item.shared %}
+                <span class="badge badge--moss">{{ item.status_label }}</span>
+                {% else %}
+                <span class="badge badge--muted">{{ item.status_label }}</span>
+                {% endif %}
+                <span class="file-row__size mono">{{ item.size_text }}</span>
+                <span class="file-row__time mono">{{ item.time_text }}</span>
+              </a>
+              {% endfor %}
+            {% else %}
+              {{ empty('还没有文件', '上传第一个文件，空间会从这里开始', 'folder', '上传文件', '/drive') }}
+            {% endif %}
+          </div>
+          <div class="card__foot recent-foot">
+            <span class="recent-foot__ok"><span class="dot dot--moss" aria-hidden="true"></span>自动备份已开启 · 手机相册</span>
+            <a class="card__link" href="/drive">查看全部 {{ dashboard.file_total }} 个文件 ›</a>
+          </div>
+        </section>
+
+        <aside class="dash-side">
+          <section class="card" aria-labelledby="todo-title">
+            <div class="card__head">
+              <h2 class="card__title" id="todo-title">今日待办</h2>
+              <span class="todo-count mono" data-todo-progress>{{ dashboard.todo_done }}/{{ dashboard.todo_total }}</span>
+            </div>
+            <div class="card__body">
+              {% if dashboard.todos %}
+              <ul class="todo-list">
+                {% for todo in dashboard.todos %}
+                <li class="todo{% if todo.done %} todo--done{% endif %}" data-todo-item="{{ todo.id }}">
+                  <label class="todo__label">
+                    <input class="todo__input" type="checkbox" data-todo-toggle data-todo-id="{{ todo.id }}"{% if todo.done %} checked{% endif %}>
+                    <span class="todo__text">{{ todo.title }}</span>
+                  </label>
+                </li>
+                {% endfor %}
+              </ul>
+              {% else %}
+              {{ empty('今天没有待办', '添加一条，从最小的一件事开始', 'check') }}
+              {% endif %}
+            </div>
+          </section>
+
+          <section class="card" aria-labelledby="notes-title">
+            <div class="card__head">
+              <h2 class="card__title" id="notes-title">最近笔记</h2>
+              <a class="card__link" href="/notes">全部 ›</a>
+            </div>
+            <div class="card__body">
+              <ul class="mini-list">
+                {% for item in dashboard.recent_notes %}
+                <li class="mini-item">
+                  <a class="mini-item__link" href="/notes?note={{ item.note.id }}">
+                    <span class="mini-item__title truncate">{{ item.note.title }}</span>
+                    <span class="mini-item__meta mono">{{ item.time_text }}{% if item.tags %} · #{{ item.tags[0] }}{% endif %}</span>
+                  </a>
+                </li>
+                {% endfor %}
+              </ul>
+            </div>
+          </section>
+
+          <section class="card" aria-labelledby="act-title">
+            <div class="card__head">
+              <h2 class="card__title" id="act-title">共享动态</h2>
+            </div>
+            <div class="card__body">
+              <ul class="activity-list">
+                {% for item in dashboard.activities %}
+                <li class="activity">
+                  <span class="activity__icon">{{ icon(item.icon, 15) }}</span>
+                  <span class="activity__text"><strong>{{ item.actor }}</strong> {{ item.text }}<span class="activity__time mono"> · {{ item.time_text }}</span></span>
+                </li>
+                {% endfor %}
+              </ul>
+            </div>
+          </section>
+        </aside>
+      </div>
+    </main>
+  </div>
+</div>
+
+{{ mobile_tab('space') }}
+{% endblock %}

@@ -1,0 +1,131 @@
+/* ==========================================================================
+   设计令牌 · 唯一允许出现 HEX 色值的文件
+   --------------------------------------------------------------------------
+   字体说明（重要）：本机为离线环境，**不允许**引用 Google Fonts / 任何 CDN / .woff2。
+   因此字体栈第一位保留设计稿字体名（本机若已安装则自动生效），后面全部走系统回退：
+     标题：Inter Tight → Inter → system-ui → Segoe UI → PingFang SC → Microsoft YaHei
+     正文：Inter → system-ui → Segoe UI → PingFang SC → Microsoft YaHei
+     元数据：JetBrains Mono → Cascadia Mono → Consolas → Courier New → monospace
+   视觉验收以「字重 / 字号 / 字距 / 行高」一致为准，不以字形一致为准。
+   ========================================================================== */
+
+:root {
+  /* ---- 原始色板（6 中性 + 2 信号，PRD §6.0） ---- */
+  --color-paper: #FFFFFF;
+  --color-canvas: #F7F8FA;
+  --color-hairline: #E8EAEE;
+  --color-lead: #9AA1AC;
+  --color-graphite: #5C6370;
+  --color-ink: #14161A;
+  --color-moss: #3D8A5A;
+  --color-ochre: #B4703C;
+
+  /* ---- 加深变体：正文尺寸下的可读文字色（PRD N7） ---- */
+  --color-moss-strong: #2E6B46;
+  --color-ochre-strong: #8F5527;
+  --color-moss-soft: #EAF3EE;
+  --color-ochre-soft: #F8EEE6;
+
+  /* ---- 语义别名（组件只准用这一层） ---- */
+  --color-bg: var(--color-canvas);
+  --color-surface: var(--color-paper);
+  --color-surface-2: var(--color-canvas);
+  --color-surface-3: #F1F3F6;
+  --color-text: var(--color-ink);
+  --color-text-muted: var(--color-graphite);
+  --color-text-faint: var(--color-lead);
+  --color-border: var(--color-hairline);
+  --color-border-strong: #D8DCE3;
+  --color-focus: var(--color-ink);
+  --color-success: var(--color-moss-strong);
+  --color-warn: var(--color-ochre-strong);
+  --color-success-bg: var(--color-moss-soft);
+  --color-warn-bg: var(--color-ochre-soft);
+  --color-danger: #A33A32;
+  --color-warn-border: #D9A97F;
+  --color-overlay: rgba(20, 22, 26, 0.44);
+  --color-shadow: rgba(20, 22, 26, 0.08);
+
+  /* ---- 间距（基准 4） ---- */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+
+  /* ---- 圆角（4 档） ---- */
+  --radius-card: 12px;
+  --radius-control: 10px;
+  --radius-code: 8px;
+  --radius-pill: 100px;
+
+  /* ---- 字体 ---- */
+  --font-display: "Inter Tight", "Inter", system-ui, "Segoe UI", "PingFang SC",
+    "Microsoft YaHei", sans-serif;
+  --font-body: "Inter", system-ui, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, "Courier New", monospace;
+  --tracking-display: -0.02em;
+  --tracking-tight: -0.01em;
+  --tracking-mono: 0.01em;
+  --text-h1: 28px;
+  --text-h2: 22px;
+  --text-h3: 18px;
+  --text-body: 15px;
+  --text-sm: 13px;
+  --text-xs: 11px;
+  --leading-body: 1.55;
+  --leading-tight: 1.3;
+
+  /* ---- 布局尺寸 ---- */
+  --sidebar-w: 240px;
+  --sidebar-w-rail: 64px;
+  --topbar-h: 64px;
+  --drawer-w: 360px;
+  --admin-sidebar-w: 220px;
+  --admin-panel-w: 420px;
+  --tabbar-h: 56px;
+  --content-max: 1180px;
+
+  /* ---- 层级 ---- */
+  --z-drawer: 40;
+  --z-modal: 50;
+  --z-toast: 60;
+  --z-tabbar: 30;
+
+  /* ---- 后台专用令牌（admin.css 使用） ---- */
+  /* 墨黑侧栏：PRD §8.3 硬要求，与前台浅色侧栏形成反差 */
+  --color-admin-sidebar: #14161A;
+  --admin-sidebar-bg: var(--color-admin-sidebar);
+  --admin-sidebar-text: #F5F6F8;
+  --admin-sidebar-muted: #9AA1AC;
+  --admin-sidebar-active: #262A31;
+}
+
+/* 深色主题：只覆盖语义层，原始色板保持不动 */
+:root[data-theme="dark"] {
+  --color-bg: #0E1013;
+  --color-surface: #14161A;
+  --color-surface-2: #1B1E24;
+  --color-surface-3: #22262D;
+  --color-text: #F5F6F8;
+  --color-text-muted: #A8AEB9;
+  --color-text-faint: #6E7580;
+  --color-border: #262A31;
+  --color-border-strong: #333941;
+  --color-focus: #F5F6F8;
+  --color-success: #5BAE7B;
+  --color-warn: #D08A54;
+  --color-success-bg: #16241C;
+  --color-warn-bg: #2A1F17;
+  --color-danger: #E0877E;
+  --color-warn-border: #6B4A2E;
+  --color-overlay: rgba(4, 5, 7, 0.62);
+  --color-shadow: rgba(0, 0, 0, 0.4);
+  --color-admin-sidebar: #0B0D10;
+  --admin-sidebar-bg: var(--color-admin-sidebar);
+  --admin-sidebar-active: #1E2228;
+}

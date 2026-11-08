@@ -1,0 +1,59 @@
+"""数据库引擎与会话：SQLite(WAL) + aiosqlite，create_all 建表，无迁移工具。"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from typing import Any
+
+from sqlalchemy import event, text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+from app.config import settings
+
+engine = create_async_engine(
+    settings.DB_URL,
+    echo=False,
+    future=True,
+    pool_pre_ping=True,
+)
+
+
+@event.listens_for(engine.sync_engine, "connect")
+def _set_sqlite_pragma(dbapi_connection: Any, _connection_record: Any) -> None:
+    """连接级 PRAGMA：WAL 日志、外键约束、忙等超时。"""
+    cursor = dbapi_connection.cursor()
+    try:
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.execute("PRAGMA synchronous=NORMAL")
+        cursor.execute("PRAGMA busy_timeout=5000")
+    finally:
+        cursor.close()
+
+
+# expire_on_commit=False：提交后对象仍可读，避免模板渲染时二次查询
+SessionLocal = async_sessionmaker(
+    bind=engine,
+    class_=AsyncSession,
+    expire_on_commit=False,
+    autoflush=False,
+)
+
+
+async def get_session() -> AsyncIterator[AsyncSession]:
+    """FastAPI 依赖：一请求一会话。"""
+    async with SessionLocal() as session:
+        yield session
+
+
+async def ping() -> bool:
+    """轻量连通性检查（/healthz 使用）。"""
+    try:
+        async with SessionLocal() as session:
+            await session.execute(text("SELECT 1"))
+        return True
+    except Exception:  # noqa: BLE001 - 健康检查不应抛出
+        return False
+
+
+__all__ = ["engine", "SessionLocal", "get_session", "ping"]

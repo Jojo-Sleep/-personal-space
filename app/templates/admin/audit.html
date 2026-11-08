@@ -1,0 +1,151 @@
+{#- G4 审计日志：筛选行 + 6 列表格（行可展开）+ 底部完整性卡 -#}
+{% extends "admin/base.html" %}
+{% from "macros.html" import icon, empty with context %}
+
+{% block content %}
+<header class="admin-page-head">
+  <div>
+    <h1 class="admin-page-head__title">审计日志</h1>
+    <p class="admin-page-head__sub">仅追加不可修改 · {{ retention_note }}</p>
+  </div>
+  <div class="admin-page-head__actions">
+    <form class="admin-search" method="get" action="/admin/audit">
+      <input type="hidden" name="range" value="{{ filters.range_key }}">
+      <input type="hidden" name="queue" value="{{ filters.queue_key }}">
+      <input type="hidden" name="action" value="{{ filters.action_key }}">
+      <input type="hidden" name="system" value="{{ 1 if filters.include_system else 0 }}">
+      <input class="input admin-search__input" type="search" name="q" value="{{ filters.keyword }}"
+             placeholder="按用户、内容 ID 或政策码检索" aria-label="检索审计日志">
+    </form>
+    {% if can_export %}
+    <a class="btn btn--primary" href="/admin/audit/export.csv?{{ query_string }}" data-audit-export>导出案件文件</a>
+    {% else %}
+    <button type="button" class="btn btn--primary" disabled
+            title="仅超级管理员可导出，当前角色为只读审计员" data-audit-export>导出案件文件</button>
+    {% endif %}
+  </div>
+</header>
+
+<form class="admin-filter-row admin-audit-filters" method="get" action="/admin/audit" data-audit-filters>
+  <input type="hidden" name="q" value="{{ filters.keyword }}">
+  <select class="select admin-audit-select" name="range" aria-label="时间范围">
+    {% for key, label in time_ranges %}
+    <option value="{{ key }}"{% if key == filters.range_key %} selected{% endif %}>{{ label }} ›</option>
+    {% endfor %}
+  </select>
+  <select class="select admin-audit-select" name="queue" aria-label="队列">
+    {% for key, label in queue_groups %}
+    <option value="{{ key }}"{% if key == filters.queue_key %} selected{% endif %}>{{ label }} ›</option>
+    {% endfor %}
+  </select>
+  <select class="select admin-audit-select" name="action" aria-label="动作类型">
+    <option value="all"{% if filters.action_key == 'all' %} selected{% endif %}>全部动作类型 ›</option>
+    {% for key, label in actions.items() %}
+    <option value="{{ key }}"{% if key == filters.action_key %} selected{% endif %}>{{ key }} · {{ label }}</option>
+    {% endfor %}
+  </select>
+  <label class="admin-audit-toggle">
+    <input type="checkbox" name="system" value="1"{% if filters.include_system %} checked{% endif %}
+           data-audit-system>
+    <span>含系统自动</span>
+  </label>
+  <button type="submit" class="btn btn--ghost btn--sm">应用筛选</button>
+  <span class="admin-audit-count meta">当前 {{ total }} 条 · 链上共 {{ chain_total|num }} 条</span>
+</form>
+
+<section class="card admin-table-card">
+  <table class="table admin-audit-table">
+    <thead>
+      <tr>
+        <th class="admin-col-time">时间</th>
+        <th class="admin-col-actor">执行者</th>
+        <th class="admin-col-event">事件</th>
+        <th class="admin-col-target">对象</th>
+        <th class="admin-col-change">状态变更</th>
+        <th class="admin-col-reason">理由码</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in rows %}
+      <tr class="admin-audit-row" data-audit-row="{{ row.seq }}" tabindex="0"
+          aria-expanded="false" aria-controls="audit-detail-{{ row.seq }}">
+        <td class="admin-col-time mono">{{ row.time_text }}</td>
+        <td class="admin-col-actor">
+          <span class="admin-audit-actor{% if row.is_system %} admin-audit-actor--system{% endif %}">{{ row.actor_name }}</span>
+          <span class="admin-audit-role meta">{{ row.actor_role_label }}</span>
+        </td>
+        <td class="admin-col-event">
+          <span class="admin-audit-action mono">{{ row.action }}</span>
+          <span class="admin-audit-action-label meta">{{ row.action_label }}</span>
+        </td>
+        <td class="admin-col-target mono truncate">{{ row.target_label }}</td>
+        <td class="admin-col-change">
+          <span class="admin-audit-change">{{ row.status_before }}</span>
+          <span class="admin-audit-arrow" aria-hidden="true">→</span>
+          <span class="admin-audit-change admin-audit-change--after">{{ row.status_after }}</span>
+        </td>
+        <td class="admin-col-reason">
+          <span class="chip chip--code mono">{{ row.reason_code }}</span>
+        </td>
+      </tr>
+      <tr class="admin-audit-detail" id="audit-detail-{{ row.seq }}" data-audit-detail="{{ row.seq }}" hidden>
+        <td colspan="6">
+          <div class="admin-audit-detail__grid">
+            <div>
+              <p class="admin-audit-detail__label meta">before</p>
+              <pre class="admin-audit-json mono">{{ row.before_json }}</pre>
+            </div>
+            <div>
+              <p class="admin-audit-detail__label meta">after</p>
+              <pre class="admin-audit-json mono">{{ row.after_json }}</pre>
+            </div>
+          </div>
+          <dl class="admin-audit-hashes mono">
+            <div><dt>seq</dt><dd>{{ row.seq }}</dd></div>
+            <div><dt>prev_hash</dt><dd>{{ row.prev_hash }}</dd></div>
+            <div><dt>hash</dt><dd>{{ row.hash }}</dd></div>
+          </dl>
+          <p class="meta">{{ row.date_text }} {{ row.time_text }} · {{ row.actor_name }}（{{ row.actor_role_label }}）· 对象类型 {{ row.target_type }} · 理由 {{ row.reason_code }} {{ row.reason_label }}</p>
+        </td>
+      </tr>
+      {% endfor %}
+      {% if not rows %}
+      <tr><td colspan="6">{{ empty('当前筛选条件下没有记录', '把时间范围放宽到近 30 天，或清空关键词', 'lock') }}</td></tr>
+      {% endif %}
+    </tbody>
+  </table>
+</section>
+
+<p class="admin-note meta">{{ sample_note }}</p>
+
+<section class="card admin-integrity">
+  <div class="card__head">
+    <h2 class="card__title">日志完整性</h2>
+    <span class="badge badge--moss" data-verify-badge>哈希链 · {{ chain_total|num }} 条</span>
+  </div>
+  <div class="card__body">
+    <p class="admin-integrity__text">每条记录包含前序哈希，任何删改都会导致校验失败。</p>
+    <p class="admin-integrity__text admin-integrity__text--muted">仅超级管理员可导出，导出行为本身同样记入本日志。</p>
+    <dl class="admin-integrity__facts mono">
+      <div><dt>最新序号</dt><dd>{{ tail_seq }}</dd></div>
+      <div><dt>最新哈希</dt><dd class="truncate">{{ tail_hash_short }}…</dd></div>
+      <div><dt>数据截至</dt><dd>{{ snapshot_at }}</dd></div>
+    </dl>
+    <div class="admin-integrity__actions">
+      {% if can_verify %}
+      <button type="button" class="btn btn--ghost btn--sm" data-verify-chain>校验全链</button>
+      {% else %}
+      <button type="button" class="btn btn--ghost btn--sm" disabled>校验全链</button>
+      {% endif %}
+      <span class="admin-integrity__result meta" data-verify-result>未校验 · 点击后从 seq=1 重算全部哈希</span>
+    </div>
+  </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script type="module">
+  import { initAudit } from '/static/js/audit.js';
+  initAudit({ canVerify: {{ 'true' if can_verify else 'false' }} });
+</script>
+{% endblock %}

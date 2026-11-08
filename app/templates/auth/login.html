@@ -1,0 +1,116 @@
+{#- L1/L2 登录：桌面 1/3 品牌区 + 2/3 表单区；移动单列 + 屏底拇指区（同模板，媒体查询切换） -#}
+{% extends "base.html" %}
+{% from "macros.html" import icon  with context %}
+
+{% block title %}登录 · {{ app_name_login }}{% endblock %}
+{% block body_class %}page-login{% endblock %}
+
+{% block shell %}
+<div class="login-shell">
+  <aside class="login-brand" aria-label="产品介绍">
+    <div class="login-brand__logo">
+      <span class="login-brand__mark" aria-hidden="true"></span>
+      <span class="login-brand__name">{{ app_name_login }}</span>
+    </div>
+
+    <div class="login-brand__body">
+      <h1 class="login-brand__title">你的东西，都在这儿。</h1>
+      <p class="login-brand__sub">{{ app_tagline }}</p>
+
+      <ul class="login-brand__points">
+        <li>{{ icon('lock', 16) }}<span>个人空间完全私有 · 文件加密后落盘</span></li>
+        <li>{{ icon('users', 16) }}<span>共享空间按团队授权 · 不混入私人文件</span></li>
+        <li>{{ icon('link', 16) }}<span>外链可设有效期 · 提取码与访问权限</span></li>
+      </ul>
+    </div>
+
+    <footer class="login-brand__foot">
+      <p class="meta">{{ icp_text }}</p>
+      <p class="meta">连续失败 5 次后启用人机验证，不会向第三方共享你的凭据</p>
+    </footer>
+  </aside>
+
+  <section class="login-panel" aria-label="登录表单">
+    <div class="login-form">
+      <header class="login-form__head">
+        <h2 class="login-form__title">登录</h2>
+        <button type="button" class="login-form__register" data-placeholder data-feature="免费注册" data-dep="短信/邮箱验证与账号开通服务">
+          还没有账号？免费注册
+        </button>
+      </header>
+
+      {% if error %}
+      <div class="flash-bar flash-bar--warn login-alert" role="alert" data-flash>
+        <span class="flash-bar__text">{{ error }}</span>
+      </div>
+      {% endif %}
+      {% if notice %}
+      <p class="login-notice meta">{{ notice }}</p>
+      {% endif %}
+
+      <button type="button" class="btn btn--primary btn--block login-passkey"
+              data-placeholder data-feature="Passkey 登录" data-dep="系统生物识别与 FIDO2 凭据服务">
+        {{ icon('key', 18) }}<span>使用 Passkey 登录</span>
+      </button>
+
+      <div class="login-divider"><span>或使用邮箱密码</span></div>
+
+      <form method="post" action="/login" class="login-fields" novalidate>
+        <input type="hidden" name="next" value="{{ next_url or '' }}">
+
+        <label class="field">
+          <span class="field__label">邮箱或用户名</span>
+          <span class="field__row">
+            {{ icon('mail', 16) }}
+            <input class="field__input" type="text" name="email" id="login-email"
+                   value="{{ email_value or '' }}" placeholder="lin@zhiyuan.dev"
+                   autocomplete="username" inputmode="email" required>
+          </span>
+          <span class="field__hint">演示账号：lin@zhiyuan.dev / {{ demo_password }}</span>
+        </label>
+
+        <label class="field{% if error %} field--error{% endif %}">
+          <span class="field__label">密码</span>
+          <span class="field__row">
+            {{ icon('lock', 16) }}
+            <input class="field__input" type="password" name="password" id="login-password"
+                   autocomplete="current-password" required>
+            <button type="button" class="switch-eye" data-eye-toggle aria-label="显示密码">{{ icon('eye', 16) }}</button>
+          </span>
+        </label>
+
+        <div class="login-options">
+          <label class="checkbox">
+            <input type="checkbox" name="remember" value="1"{% if remember_checked %} checked{% endif %}>
+            <span>记住这台设备 30 天</span>
+          </label>
+          <button type="button" class="login-link" data-placeholder data-feature="忘记密码" data-dep="邮箱验证码与找回流程">忘记密码？</button>
+        </div>
+        <p class="login-options__hint meta">新设备 · 将触发二次验证</p>
+
+        <div class="login-thumb">
+          <button type="submit" class="btn btn--primary btn--block login-submit"
+                  data-login-submit
+                  {% if lock_seconds %}disabled data-lock-seconds="{{ lock_seconds }}"{% endif %}>
+            <span data-login-label>{% if lock_seconds %}请完成人机验证…{% else %}登录{% endif %}</span>
+          </button>
+          {% if requires_captcha %}
+          <p class="login-captcha meta" data-captcha-hint>请完成人机验证后重试（按钮将在 {{ lock_seconds }} 秒后恢复）</p>
+          {% endif %}
+        </div>
+      </form>
+
+      <button type="button" class="btn btn--ghost btn--block login-sso" data-placeholder data-feature="企业 SSO 登录" data-dep="企业 IdP 与 SAML/OIDC 网关">
+        使用企业 SSO 登录
+      </button>
+
+      <div class="login-security">
+        <p class="login-security__line">{{ icon('shield', 14) }}<span>连接已加密 · TLS 1.3</span></p>
+        <p class="meta">异地或新设备登录会自动要求二次验证，日常登录不再重复打扰</p>
+      </div>
+    </div>
+  </section>
+</div>
+{% endblock %}
+
+{% block footer %}{% endblock %}

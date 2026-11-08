@@ -1,0 +1,29 @@
+{#- 统一错误页：403 / 404 / 500 共用，不输出任何 traceback -#}
+{% extends "base.html" %}
+{% from "macros.html" import icon  with context %}
+
+{% block body_class %}page-error{% endblock %}
+
+{% block content %}
+<section class="error-page">
+  <div class="error-page__card card">
+    <div class="error-page__badge mono">{{ error_code }}</div>
+    <h1 class="error-page__title">{{ error_title }}</h1>
+    <p class="error-page__desc">{{ error_desc }}</p>
+    {% if error_detail and error_detail != error_desc %}
+    <p class="error-page__detail meta">{{ error_detail }}</p>
+    {% endif %}
+    <div class="error-page__actions">
+      <a class="btn btn--primary" href="{{ back_url }}">回到首页</a>
+      <button type="button" class="btn btn--ghost" onclick="history.back()">返回上一页</button>
+    </div>
+    <p class="error-page__hint meta">如果是链接失效，可以在「云空间」或「备忘录」重新找到对应内容。</p>
+  </div>
+  <div class="error-page__foot">
+    {{ icon('shield', 16) }}
+    <span class="meta">该页面未返回任何调试信息</span>
+  </div>
+</section>
+{% endblock %}
+
+{% block footer %}{% endblock %}

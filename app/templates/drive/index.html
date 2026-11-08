@@ -1,0 +1,253 @@
+{#- D2 云空间 / M2：面包屑 + 工具行 + 列表/网格 + 详情抽屉 + 回收站变体 -#}
+{% extends "base.html" %}
+{% from "macros.html" import icon, badge, sidebar, topbar, mobile_tab, empty with context %}
+
+{% block title %}{{ page_title }} · {{ app_name }}{% endblock %}
+{% block body_class %}page-drive{% endblock %}
+
+{% macro dir_href(folder_id) -%}
+/drive?{{ base_qs }}{% if folder_id %}folder={{ folder_id }}{% endif %}
+{%- endmacro %}
+
+{% block shell %}
+<div class="app-shell">
+  {{ sidebar(current_user, spaces, quota, 'trash' if trash_mode else 'drive', app_name) }}
+
+  <div class="app-main">
+    {{ topbar(dirview.breadcrumb, current_user) }}
+
+    <main class="main" id="main">
+      {% if trash_mode %}
+      <div class="banner drive-banner" role="status">
+        {{ icon('trash', 16) }}<span>{{ trash_banner }}</span>
+        {% if can_delete and trash_count %}
+        <button type="button" class="btn btn--ghost btn--sm drive-banner__action" data-trash-empty>清空回收站</button>
+        {% endif %}
+      </div>
+      {% endif %}
+
+      <div class="drive-head">
+        <div class="drive-head__title">
+          {# 设计稿：桌面端 D2 无 H1（面包屑已在顶栏），移动端才显示页面标题 #}
+          <h1 class="drive-title drive-title--mobile">{{ page_title }}</h1>
+          {% if space_obj %}<span class="badge badge--moss">{{ space_obj.name }}</span>{% endif %}
+        </div>
+        <div class="drive-head__actions">
+          {% if trash_mode %}
+          <a class="btn btn--ghost" href="{{ dir_href(folder_id) if folder_id else '/drive' }}">{{ icon('folder', 16) }}返回云空间</a>
+          {% else %}
+          <button type="button" class="btn btn--primary" data-upload-trigger
+                  {% if not can_upload %}disabled title="只读成员无上传权限"{% endif %}>
+            {{ icon('upload', 16) }}上传
+          </button>
+          <button type="button" class="btn btn--ghost" data-new-folder
+                  {% if not can_upload %}disabled title="只读成员无上传权限"{% endif %}>
+            {{ icon('plus', 16) }}新建文件夹
+          </button>
+          {% endif %}
+        </div>
+      </div>
+
+      <div class="drive-toolbar">
+        {% if not trash_mode %}
+        <div class="segmented" role="tablist" aria-label="视图切换">
+          <a class="segmented__item{% if view == 'list' %} segmented__item--active{% endif %}"
+             href="/drive?{{ base_qs }}view=list{% if query %}&q={{ query }}{% endif %}" role="tab">{{ icon('list', 15) }}列表</a>
+          <a class="segmented__item{% if view == 'grid' %} segmented__item--active{% endif %}"
+             href="/drive?{{ base_qs }}view=grid{% if query %}&q={{ query }}{% endif %}" role="tab">{{ icon('grid', 15) }}网格</a>
+        </div>
+
+        <label class="drive-toolbar__sort">
+          <span class="meta">排序</span>
+          <select class="select drive-sort" data-sort-select>
+            {% for option in sort_options %}
+            <option value="{{ option.value }}"{% if option.current %} selected{% endif %}>{{ option.label }}</option>
+            {% endfor %}
+          </select>
+        </label>
+
+        <form class="drive-search" method="get" action="/drive">
+          <input type="hidden" name="view" value="{{ view }}">
+          {% if space_id %}<input type="hidden" name="space" value="{{ space_id }}">{% endif %}
+          {% if folder_id %}<input type="hidden" name="folder" value="{{ folder_id }}">{% endif %}
+          <input class="input drive-search__input" type="search" name="q" value="{{ query }}" placeholder="在当前目录搜索">
+        </form>
+        {% endif %}
+
+        <span class="drive-toolbar__count meta">{% if trash_mode %}回收站 {{ trash_count }} 项{% else %}共 {{ dirview.total }} 项{% endif %}</span>
+      </div>
+
+      {% if not trash_mode and not can_upload %}
+      <p class="inline-alert drive-readonly">{{ icon('lock', 14) }}<span>只读成员：上传与新建文件夹已禁用（服务端同样返回 403）</span></p>
+      {% endif %}
+
+      {% if not dirview.items %}
+        <div class="card drive-empty">
+          {% if trash_mode %}
+            {{ empty('回收站是空的', '删除的文件会在这里保留 30 天', 'trash') }}
+          {% elif query %}
+            {{ empty('没有匹配「' ~ query ~ '」的文件', '换个关键词，或清除搜索条件', 'search') }}
+          {% else %}
+            {{ empty('这个文件夹还是空的', '上传文件或新建文件夹开始整理', 'folder') }}
+          {% endif %}
+        </div>
+      {% elif view == 'grid' and not trash_mode %}
+      <div class="drive-grid">
+        {% for item in dirview.items %}
+        <a class="drive-card" href="?{{ base_qs }}panel={{ item.node.id }}" data-file-open="{{ item.node.id }}">
+          <span class="drive-card__icon drive-icon--{{ item.icon }}">{{ icon(item.icon, 26) }}</span>
+          <span class="drive-card__name truncate">{{ item.node.name }}</span>
+          <span class="drive-card__meta mono">{{ item.size_text }} · {{ item.time_text }}</span>
+          {% if item.shared %}<span class="dot dot--moss drive-card__dot" title="共享中"></span>{% endif %}
+        </a>
+        {% endfor %}
+      </div>
+      {% else %}
+      <div class="card drive-table-card">
+        <table class="table drive-table">
+          <thead>
+            <tr>
+              <th class="drive-col-name">名称</th>
+              {% if trash_mode %}
+              <th class="drive-col-origin">原位置</th>
+              <th class="drive-col-time">删除时间</th>
+              <th class="drive-col-left">剩余天数</th>
+              <th class="drive-col-actions"></th>
+              {% else %}
+              <th class="drive-col-size">大小</th>
+              <th class="drive-col-time">修改时间</th>
+              <th class="drive-col-status">状态</th>
+              <th class="drive-col-actions"></th>
+              {% endif %}
+            </tr>
+          </thead>
+          <tbody>
+            {% for item in dirview.items %}
+            {% set node = item.node %}
+            <tr class="drive-row" data-file-open="{{ node.id }}">
+              <td class="drive-col-name">
+                {% if trash_mode %}
+                <span class="drive-name">
+                  <span class="drive-icon drive-icon--{{ item.icon }}">{{ icon(item.icon, 18) }}</span>
+                  <span class="drive-name__text truncate">{{ node.name }}</span>
+                </span>
+                {% else %}
+                <a class="drive-name" href="{% if node.is_dir %}{{ dir_href(node.id) }}{% else %}?{{ base_qs }}panel={{ node.id }}{% endif %}">
+                  <span class="drive-icon drive-icon--{{ item.icon }}">{{ icon(item.icon, 18) }}</span>
+                  <span class="drive-name__text truncate">{{ node.name }}</span>
+                  {% if node.is_dir %}<span class="drive-name__sub mono">{{ item.child_count }} 项</span>{% endif %}
+                </a>
+                {% endif %}
+              </td>
+              {% if trash_mode %}
+              <td class="mono drive-col-origin">{{ item.origin_text }}</td>
+              <td class="mono drive-col-time">{{ item.time_text }}</td>
+              <td class="mono drive-col-left">{{ item.days_left }} 天</td>
+              <td class="drive-col-actions">
+                <button type="button" class="btn btn--quiet btn--sm" data-restore="{{ node.id }}">还原</button>
+                <button type="button" class="btn btn--quiet btn--sm drive-danger" data-purge="{{ node.id }}">彻底删除</button>
+              </td>
+              {% else %}
+              <td class="mono drive-col-size">{{ item.size_text }}</td>
+              <td class="mono drive-col-time">{{ item.time_text }}</td>
+              <td class="drive-col-status">
+                {% if item.shared %}
+                <span class="badge badge--moss">共享中</span>
+                {% else %}
+                <span class="badge badge--muted">仅自己</span>
+                {% endif %}
+              </td>
+              <td class="drive-col-actions">
+                <button type="button" class="btn btn--quiet btn--icon btn--sm" data-row-more="{{ node.id }}" aria-label="更多操作">{{ icon('more', 16) }}</button>
+              </td>
+              {% endif %}
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% endif %}
+
+      {% if not trash_mode %}
+      <p class="drive-drop-hint meta">把文件拖到此处即可上传到当前目录</p>
+      <div class="drive-dropzone" data-dropzone hidden>
+        <div class="drive-dropzone__card">松手即上传到 {{ dirview.breadcrumb[-1].name }}</div>
+      </div>
+      {% endif %}
+    </main>
+  </div>
+</div>
+
+{#- 详情抽屉：?panel={id} 直接由服务端渲染，无 JS 也可用 -#}
+{% if panel %}
+<aside class="drawer drawer--open" aria-label="文件详情" data-drawer>
+  <header class="drawer__head">
+    <h2 class="drawer__title truncate">{{ panel.node.name }}</h2>
+    <a class="btn btn--quiet btn--icon" href="{% if trash_mode %}/drive/trash?{{ base_qs }}{% else %}/drive?{{ base_qs }}{% endif %}" data-drawer-close aria-label="关闭">{{ icon('x', 16) }}</a>
+  </header>
+  <div class="drawer__body">
+    <div class="drawer__thumb">
+      {% if panel.icon == 'image' and panel.node.thumb_key %}
+      <img class="drawer__thumb-img" src="/thumb/{{ panel.node.id }}" alt="{{ panel.node.name }} 缩略图" loading="lazy">
+      {% elif panel.icon == 'image' %}
+      <span class="drawer__thumb-icon">{{ icon('image', 34) }}</span>
+      <span class="meta">该图片暂无缩略图</span>
+      {% else %}
+      <span class="drawer__thumb-icon">{{ icon(panel.icon, 34) }}</span>
+      <span class="meta">{{ panel.mime_label }}</span>
+      {% endif %}
+    </div>
+
+    <p class="drawer__type mono">{{ panel.mime_label }}</p>
+
+    {% if panel.shared %}
+    <p class="drawer__share">{{ icon('users', 14) }}<span>已共享给 {{ panel.node.shared_label or '设计共建' }}</span></p>
+    {% endif %}
+
+    <dl class="drawer__meta">
+      <div><dt>大小</dt><dd class="mono">{{ panel.size_text }}</dd></div>
+      <div><dt>创建时间</dt><dd class="mono">{{ panel.node.created_at|filetime }}</dd></div>
+      <div><dt>修改时间</dt><dd class="mono">{{ panel.node.updated_at|filetime }}</dd></div>
+      <div><dt>所在位置</dt><dd class="mono truncate">{{ panel.origin_text if trash_mode else (dirview.breadcrumb[-1].name) }}</dd></div>
+    </dl>
+
+    {% if trash_mode %}
+    <p class="drawer__note meta">仍在回收站，{{ panel.days_left }} 天后自动清理；文件仍占用配额。</p>
+    {% endif %}
+  </div>
+  <footer class="drawer__foot">
+    {% if trash_mode %}
+    <button type="button" class="btn btn--primary" data-restore="{{ panel.node.id }}">还原</button>
+    <button type="button" class="btn btn--danger" data-purge="{{ panel.node.id }}">彻底删除</button>
+    {% else %}
+    <a class="btn btn--primary" href="/api/files/{{ panel.node.id }}/download">{{ icon('download', 16) }}下载</a>
+    <button type="button" class="btn btn--ghost" data-placeholder data-feature="分享链接" data-dep="B07 的分享链接创建">分享链接</button>
+    <button type="button" class="btn btn--quiet" data-row-more="{{ panel.node.id }}" aria-label="更多">{{ icon('more', 16) }}</button>
+    {% endif %}
+  </footer>
+</aside>
+<div class="drawer__overlay" data-drawer-overlay></div>
+{% endif %}
+
+{#- 上传输入（隐藏） -#}
+<input type="file" data-upload-input hidden>
+<input type="file" data-upload-input-multi hidden multiple>
+
+{{ mobile_tab('trash' if trash_mode else 'drive') }}
+{% endblock %}
+
+{% block scripts %}
+<script type="module">
+  import { initDrive } from '/static/js/drive.js';
+  initDrive({
+    ownerType: '{{ owner_type }}',
+    ownerId: {{ owner_id }},
+    folderId: {{ folder_id if folder_id else 'null' }},
+    spaceId: {{ space_id if space_id else 'null' }},
+    trashMode: {{ 'true' if trash_mode else 'false' }},
+    canUpload: {{ 'true' if can_upload else 'false' }},
+    baseQs: '{{ base_qs }}',
+    maxUploadMb: {{ upload_max_mb }},
+  });
+</script>
+{% endblock %}

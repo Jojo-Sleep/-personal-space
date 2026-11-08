@@ -1,0 +1,126 @@
+{#- /s/{code} 公开分享页：免登录、独立模板（无侧栏），四态同模板
+    gate（提取码）/ browse（预览·下载）/ deliver（投递箱）/ done（成功·失效） -#}
+{% extends "base.html" %}
+{% from "macros.html" import icon, badge, empty with context %}
+
+{% block title %}{{ page_title }} · {{ app_name }}{% endblock %}
+{% block body_class %}page-share{% endblock %}
+
+{% block shell %}
+<div class="share-shell">
+  <header class="share-top">
+    <span class="share-top__brand">
+      <span class="share-top__mark" aria-hidden="true"></span>{{ app_name }}
+    </span>
+    <span class="share-top__badge mono">公开分享</span>
+  </header>
+
+  {% if state == "invalid" %}
+  <section class="card share-card share-card--center">
+    <div class="share-icon">{{ icon('ban', 30) }}</div>
+    <h1 class="share-title">链接不存在或已失效</h1>
+    <p class="share-desc">请向分享者确认链接是否已过期、被停用或输错。此页面不会显示更多信息。</p>
+    <a class="btn btn--ghost" href="/login">返回登录页</a>
+  </section>
+
+  {% elif state == "gate" %}
+  <section class="card share-card share-card--center">
+    <div class="share-icon">{{ icon('lock', 30) }}</div>
+    <h1 class="share-title">{{ link.title }}</h1>
+    <p class="share-desc">该链接需要提取码才能查看。{{ link.mode == 'upload' and '对方仅可上传，看不到其他人的文件。' or '输入分享者提供的 4 位提取码。' }}</p>
+
+    {% if error %}<div class="flash-bar flash-bar--warn share-alert" role="alert"><span class="flash-bar__text">{{ error }}</span></div>{% endif %}
+
+    <form method="post" action="/s/{{ link.code }}" class="share-code-form" data-share-code>
+      <label class="field">
+        <span class="field__label">提取码</span>
+        <input class="input share-code-input mono" type="text" name="access_code" inputmode="numeric"
+               maxlength="8" placeholder="••••" autocomplete="one-time-code" required
+               {% if blocked %}disabled{% endif %} data-share-code-input>
+      </label>
+      <button type="submit" class="btn btn--primary btn--block" {% if blocked %}disabled{% endif %}>查看内容</button>
+    </form>
+
+    <p class="meta share-hint">
+      {% if blocked %}尝试次数过多，请 15 分钟后再试{% else %}还可尝试 {{ attempts_left }} 次 · 提取码错误不会透露内容是否存在{% endif %}
+    </p>
+  </section>
+
+  {% elif state == "browse" %}
+  <section class="share-panel">
+    <div class="share-panel__head">
+      <div>
+        <h1 class="share-title">{{ link.title }}</h1>
+        <p class="share-meta mono">
+          {{ share_url }} · {{ link.access_count }} 次访问
+          {% if can_download %} · 可下载{% else %} · 仅预览不可下载{% endif %}
+        </p>
+      </div>
+      <span class="badge badge--moss">生效中</span>
+    </div>
+
+    {% if items %}
+    <div class="share-grid">
+      {% for item in items %}
+      <article class="share-item">
+        <div class="share-item__thumb share-item__thumb--{{ item.icon }}">
+          {{ icon(item.icon, 26) }}
+        </div>
+        <p class="share-item__name truncate">{{ item.node.name }}</p>
+        <p class="share-item__meta mono">{{ item.size_text }}</p>
+        {% if can_download and not item.node.is_dir %}
+        <a class="btn btn--ghost btn--sm share-item__dl" href="/s/{{ link.code }}/download/{{ item.node.id }}">{{ icon('download', 14) }}下载</a>
+        {% endif %}
+      </article>
+      {% endfor %}
+    </div>
+    {% else %}
+      {{ empty('这里还没有可预览的文件', '分享者可能尚未上传内容', 'folder') }}
+    {% endif %}
+
+    <p class="meta share-foot-note">内容由分享者提供 · 演示环境不保存访问者身份</p>
+  </section>
+
+  {% elif state == "deliver" %}
+  <section class="card share-card share-card--center">
+    <div class="share-icon">{{ icon('upload', 30) }}</div>
+    <h1 class="share-title">{{ link.title }}</h1>
+    <p class="share-desc">对方仅可上传，看不到其他人的文件。上传后仅上传者与你可见。</p>
+
+    {% if error %}<div class="flash-bar flash-bar--warn share-alert" role="alert"><span class="flash-bar__text">{{ error }}</span></div>{% endif %}
+
+    <form class="share-deliver" method="post" action="/s/{{ link.code }}/upload" enctype="multipart/form-data" data-share-deliver>
+      <label class="share-drop" for="share-file">
+        {{ icon('inbox', 26) }}
+        <span class="share-drop__title">点击选择文件，或把文件拖到这里</span>
+        <span class="share-drop__hint meta">演示版单文件上限 {{ upload_max_mb }}MB</span>
+      </label>
+      <input id="share-file" class="share-file-input" type="file" name="file" data-share-file required>
+      <p class="share-deliver__picked mono" data-share-picked>未选择文件</p>
+      <button type="submit" class="btn btn--primary btn--block">提交作业</button>
+    </form>
+  </section>
+
+  {% elif state == "done" %}
+  <section class="card share-card share-card--center">
+    <div class="share-icon share-icon--ok">{{ icon('check', 30) }}</div>
+    <h1 class="share-title">已收到</h1>
+    <p class="share-desc">文件已提交成功，仅上传者与分享者可见。感谢你的配合。</p>
+    <a class="btn btn--ghost" href="/s/{{ link.code }}">再上传一份</a>
+  </section>
+  {% endif %}
+
+  <footer class="share-bottom meta">
+    <span>{{ icp_text }}</span><span aria-hidden="true">·</span><span>{{ app_name }} · 演示环境</span>
+  </footer>
+</div>
+{% endblock %}
+
+{% block footer %}{% endblock %}
+
+{% block scripts %}
+<script type="module">
+  import { initShare } from '/static/js/share.js';
+  initShare({ code: '{{ link.code if link else "" }}', state: '{{ state }}' });
+</script>
+{% endblock %}

@@ -1,0 +1,196 @@
+{#- D4/M4 共享空间：空间卡 + 成员与权限 + 共享链接 + 文件归属说明；space=None 时为 /spaces 列表变体 -#}
+{% extends "base.html" %}
+{% from "macros.html" import icon, avatar, badge, progress, sidebar, topbar, mobile_tab, empty with context %}
+
+{% block title %}{{ page_title }} · {{ app_name }}{% endblock %}
+{% block body_class %}page-spaces{% endblock %}
+
+{% block shell %}
+<div class="app-shell">
+  {{ sidebar(current_user, spaces, quota, 'spaces', app_name) }}
+
+  <div class="app-main">
+    {{ topbar(crumbs, current_user) }}
+
+    <main class="main" id="main">
+      {% if space %}
+      {#- ============ D4 详情 ============ -#}
+      <section class="space-card card">
+        <div class="space-card__main">
+          <h1 class="space-card__title">{{ space.name }}</h1>
+          <p class="space-card__desc">{{ space.description }}</p>
+        </div>
+        <div class="space-card__side">
+          <div class="avatar-stack">
+            {% for name, color in avatars %}{{ avatar(name, color, 32) }}{% endfor %}
+            {% if avatar_extra %}<span class="avatar-stack__more">+{{ avatar_extra }}</span>{% endif %}
+          </div>
+          <p class="meta">{{ card.member_count }} 名成员 · 空间配额 {{ card.quota.used_text }} / {{ card.quota.capacity_text }}</p>
+          <div class="space-card__quota">{{ progress(card.quota.percent, card.quota.level) }}</div>
+        </div>
+        {% if not restricted %}
+        <div class="space-card__actions">
+          {% if card.can_manage %}
+          <button type="button" class="btn btn--primary" data-invite data-space-id="{{ space.id }}">{{ icon('users', 16) }}邀请成员</button>
+          {% else %}
+          <button type="button" class="btn btn--primary" disabled title="只读成员无邀请权限">{{ icon('users', 16) }}邀请成员</button>
+          {% endif %}
+        </div>
+        {% endif %}
+      </section>
+
+      {% if restricted %}
+      <section class="card space-restricted">
+        <div class="card__body">
+          {{ empty('你还不是这个空间的成员', '成员与共享链接仅对空间成员可见，可联系所有者邀请加入', 'lock') }}
+        </div>
+        <div class="card__foot"><span class="meta">该空间共 {{ card.member_count }} 人 · 所有者 {{ card.owner_name }}</span></div>
+      </section>
+      {% else %}
+      <div class="space-grid">
+        <section class="card" aria-labelledby="members-title">
+          <div class="card__head">
+            <h2 class="card__title" id="members-title">成员与权限</h2>
+            {% if card.can_manage %}
+            <button type="button" class="btn btn--ghost btn--sm space-add" data-invite data-space-id="{{ space.id }}">{{ icon('plus', 14) }}添加成员</button>
+            {% else %}
+            <button type="button" class="btn btn--ghost btn--sm space-add" disabled title="只读成员无添加权限">{{ icon('plus', 14) }}添加成员</button>
+            {% endif %}
+          </div>
+          <div class="card__body">
+            <table class="table member-table">
+              <thead>
+                <tr><th>成员</th><th>角色</th><th>加入时间</th><th></th></tr>
+              </thead>
+              <tbody>
+                {% for row in members %}
+                <tr data-member-row="{{ row.user.id }}">
+                  <td>
+                    <span class="member-cell">
+                      {{ avatar(row.user.display_name, row.user.avatar_color, 28) }}
+                      <span class="member-cell__text">
+                        <span class="member-cell__name">{{ row.user.display_name }}</span>
+                        <span class="member-cell__mail mono">{{ row.user.email }}</span>
+                      </span>
+                    </span>
+                  </td>
+                  <td>
+                    {% if row.is_owner %}
+                    <span class="badge badge--owner">所有者</span>
+                    {% elif card.can_manage %}
+                    <select class="role-select role-select--{{ row.member.role }}"
+                            data-member-role data-space-id="{{ space.id }}" data-user-id="{{ row.user.id }}"
+                            data-user-name="{{ row.user.display_name }}" aria-label="修改 {{ row.user.display_name }} 的角色">
+                      {% for option in role_options %}
+                      <option value="{{ option.value }}"{% if option.value == row.member.role %} selected{% endif %}>{{ option.label }}</option>
+                      {% endfor %}
+                    </select>
+                    {% else %}
+                    <span class="badge {% if row.member.role == 'viewer' %}badge--viewer{% else %}badge--editor{% endif %}">{{ row.role_label }}</span>
+                    {% endif %}
+                  </td>
+                  <td class="mono">{{ row.joined_text }}</td>
+                  <td class="member-table__actions">
+                    {% if card.can_manage and not row.is_owner %}
+                    <button type="button" class="btn btn--quiet btn--icon btn--sm"
+                            data-member-remove data-space-id="{{ space.id }}" data-user-id="{{ row.user.id }}"
+                            data-user-name="{{ row.user.display_name }}" aria-label="移除 {{ row.user.display_name }}">{{ icon('more', 16) }}</button>
+                    {% endif %}
+                  </td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="space-links" aria-labelledby="links-title">
+          <div class="space-links__head">
+            <h2 class="card__title" id="links-title">共享链接</h2>
+          </div>
+          {% for view in links %}
+          <article class="card link-card" data-link-card="{{ view.link.id }}">
+            <div class="link-card__head">
+              <h3 class="link-card__title">{{ view.link.title }}</h3>
+              <span class="badge badge--{{ view.status_tone }}" data-link-status>{{ view.status_text }}</span>
+            </div>
+            <div class="link-card__url">
+              <span class="mono truncate" data-link-url>{{ view.url }}</span>
+              <button type="button" class="btn btn--ghost btn--sm" data-copy="{{ view.url }}">复制</button>
+            </div>
+            <ul class="link-card__notes">
+              <li>{{ icon('clock', 13) }}<span>{{ view.expiry_text }}{% if view.link.need_code %} · 需提取码{% endif %}</span></li>
+              <li>{{ icon('eye', 13) }}<span>{{ view.mode_text }}</span></li>
+            </ul>
+            <div class="link-card__foot">
+              <button type="button" class="btn btn--quiet btn--sm" data-placeholder data-feature="编辑分享设置" data-dep="分享策略中心">编辑设置</button>
+              {% if card.can_reshare %}
+                {% if view.link.status == 'active' %}
+                <button type="button" class="btn btn--quiet btn--sm" data-link-disable="{{ view.link.id }}">停用</button>
+                {% else %}
+                <button type="button" class="btn btn--quiet btn--sm" data-link-enable="{{ view.link.id }}">启用</button>
+                {% endif %}
+              {% endif %}
+            </div>
+          </article>
+          {% endfor %}
+
+          {% if card.can_reshare %}
+          <button type="button" class="link-new" data-placeholder data-feature="新建共享链接" data-dep="分享策略中心">
+            {{ icon('plus', 16) }}新建共享链接
+          </button>
+          {% else %}
+          <button type="button" class="link-new" disabled title="只读成员无创建链接权限">{{ icon('plus', 16) }}新建共享链接</button>
+          {% endif %}
+        </section>
+      </div>
+
+      {% endif %}
+
+      <section class="card ownership-card">
+        <div class="card__head"><h2 class="card__title">共享空间的文件归属</h2></div>
+        <div class="card__body"><p class="ownership-card__text">{{ ownership_note }}</p></div>
+      </section>
+
+      {% else %}
+      {#- ============ /spaces 列表变体 ============ -#}
+      <div class="page-head">
+        <div>
+          <h1 class="page-head__title">共享空间</h1>
+          <p class="page-head__sub">共 {{ cards|length }} 个空间 · 成员与链接都在各自页面里</p>
+        </div>
+        <div class="page-head__actions">
+          <button type="button" class="btn btn--primary" data-placeholder data-feature="新建共享空间" data-dep="团队目录与邀请邮件服务">{{ icon('plus', 16) }}新建共享空间</button>
+        </div>
+      </div>
+
+      <div class="space-list-grid">
+        {% for card in cards %}
+        <a class="card space-list-card" href="/spaces/{{ card.space.id }}">
+          <div class="space-list-card__head">
+            <h2 class="space-list-card__title">{{ card.space.name }}</h2>
+            <span class="badge badge--muted">{{ card.member_count }} 人</span>
+          </div>
+          <p class="space-list-card__desc truncate-2">{{ card.space.description }}</p>
+          <div class="space-list-card__quota">
+            <span class="meta">{{ card.quota.used_text }} / {{ card.quota.capacity_text }}</span>
+            {{ progress(card.quota.percent, card.quota.level) }}
+          </div>
+          <p class="meta">所有者 {{ card.owner_name }}</p>
+        </a>
+        {% endfor %}
+      </div>
+      {% endif %}
+    </main>
+  </div>
+</div>
+
+{{ mobile_tab('spaces') }}
+{% endblock %}
+
+{% block scripts %}
+<script type="module">
+  import { initSpaces } from '/static/js/share.js';
+  initSpaces({ spaceId: {{ space.id if space else 'null' }} });
+</script>
+{% endblock %}

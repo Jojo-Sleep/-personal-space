@@ -1,0 +1,92 @@
+{#- D3 备忘录 / M3：左 320 列表（搜索 + chips + 卡片）+ 右编辑器（Markdown 渲染 + 自动保存） -#}
+{% extends "base.html" %}
+{% from "macros.html" import icon, sidebar, topbar, mobile_tab, empty with context %}
+
+{% block title %}备忘录 · {{ app_name }}{% endblock %}
+{% block body_class %}page-notes{% endblock %}
+
+{% block shell %}
+<div class="app-shell">
+  {{ sidebar(current_user, spaces, quota, 'notes', app_name) }}
+
+  <div class="app-main">
+    {{ topbar(crumbs, current_user, '搜索笔记 · Ctrl K') }}
+
+    <main class="main" id="main">
+      <div class="notes-shell{% if has_detail %} notes-shell--detail{% endif %}" data-notes-shell>
+
+        <aside class="notes-list" aria-label="笔记列表">
+          <form class="notes-search" method="get" action="/notes">
+            {% if current_tag %}<input type="hidden" name="tag" value="{{ current_tag }}">{% endif %}
+            <input class="input notes-search__input" type="search" name="q" value="{{ query }}"
+                   placeholder="搜索笔记" aria-label="搜索笔记" data-note-search>
+          </form>
+
+          <div class="notes-chips" role="tablist">
+            {% for name, count in tag_chips %}
+            <a class="chip{% if (name == '全部' and not current_tag) or name == current_tag %} chip--active{% endif %}"
+               role="tab"
+               href="/notes{% if name != '全部' %}?tag={{ name }}{% endif %}">{{ name }}<span class="chip__count">{{ count }}</span></a>
+            {% endfor %}
+          </div>
+
+          <div class="notes-items">
+            {% for card in cards %}
+            <a class="note-card{% if card.active %} note-card--active{% endif %}"
+               href="/notes?note={{ card.note.id }}{% if current_tag %}&tag={{ current_tag }}{% endif %}">
+              <span class="note-card__title truncate">{{ card.note.title }}</span>
+              <span class="note-card__excerpt truncate-2">{{ card.note.excerpt or '（还没有正文）' }}</span>
+              <span class="note-card__meta mono">{{ card.note.updated_at|smart }}{% if card.tags %} · #{{ card.tags[0] }}{% endif %}</span>
+            </a>
+            {% endfor %}
+            {% if not cards %}
+              {% if query %}
+              {{ empty('没有匹配「' ~ query ~ '」的笔记', '换个关键词试试', 'search') }}
+              {% else %}
+              {{ empty('这个标签下还没有笔记', '新建一条，从一句话开始', 'doc') }}
+              {% endif %}
+            {% endif %}
+          </div>
+
+          <div class="notes-list__foot">
+            <button type="button" class="btn btn--primary btn--block" data-note-create>{{ icon('plus', 16) }}新建笔记</button>
+          </div>
+        </aside>
+
+        <section class="note-editor" aria-label="笔记编辑器"
+                 data-note-editor data-note-id="{{ active.id if active else '' }}">
+          <header class="note-editor__head">
+            <a class="btn btn--quiet btn--icon note-back" href="/notes" aria-label="返回列表">{{ icon('chevron-left', 18) }}</a>
+            <p class="note-meta mono" data-note-meta>{{ active_meta }}</p>
+            <div class="note-editor__actions">
+              <span class="note-status mono" data-note-status></span>
+              <button type="button" class="btn btn--primary btn--sm note-create" data-note-create>{{ icon('plus', 14) }}新建笔记</button>
+              {% if active %}
+              <button type="button" class="btn btn--quiet btn--icon" data-note-delete data-note-id="{{ active.id }}" aria-label="删除笔记">{{ icon('trash', 16) }}</button>
+              {% endif %}
+            </div>
+          </header>
+
+          {% if active %}
+          <article class="note-doc">
+            <h1 class="note-title" contenteditable="true" spellcheck="false" data-note-title>{{ active.title }}</h1>
+            <div class="note-body" contenteditable="true" spellcheck="false" data-note-body>{{ active_html|safe }}</div>
+          </article>
+          {% else %}
+          <div class="note-doc">{{ empty('还没有笔记', '点击「新建笔记」写下第一条', 'doc') }}</div>
+          {% endif %}
+        </section>
+      </div>
+    </main>
+  </div>
+</div>
+
+{{ mobile_tab('notes') }}
+{% endblock %}
+
+{% block scripts %}
+<script type="module">
+  import { initNotes } from '/static/js/notes.js';
+  initNotes({ noteId: {{ active.id if active else 'null' }}, tag: '{{ current_tag }}' });
+</script>
+{% endblock %}

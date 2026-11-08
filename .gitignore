@@ -1,0 +1,16 @@
+.venv/
+data/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.db
+*.db-wal
+*.db-shm
+# 设计稿截图体积大，不入库
+docs/design-pages/
+*.log
+.DS_Store
+
+# 前端：node_modules 与构建产物不入库
+frontend/node_modules/
+app/static/dist/
