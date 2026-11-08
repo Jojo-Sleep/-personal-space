@@ -1,28 +1,16 @@
-"""页面路由汇总：认证、首页、云空间、备忘录、共享空间、后台、公开页。
+"""后端仍直接提供的路由（B7 之后只剩三条，见 `media.py`）。
 
-B08/B09 起本文件只剩「注册」职责，不再包含任何 STUB 路由；
-B10 追加 G4 审计日志（`web/audit.py`），STUB 与占位模板至此双清零。
+SSR 页面路由已全部删除：页面由 `frontend/` 的 Vue SPA 渲染，后端只提供 JSON API +
+`dist/index.html` 的 fallback + 三个二进制/流式端点（缩略图、审计 CSV、favicon）。
 """
 
 from __future__ import annotations
 
 from fastapi import APIRouter
 
-from app.web import admin as admin_routes
-from app.web import audit as audit_routes
-from app.web import auth as auth_routes
-from app.web import dashboard, drive, notes, public, spaces
-from app.web import review as review_routes
+from app.web import media
 
 router = APIRouter()
-router.include_router(auth_routes.router)
-router.include_router(dashboard.router)
-router.include_router(drive.router)
-router.include_router(notes.router)
-router.include_router(spaces.router)
-router.include_router(admin_routes.router)
-router.include_router(review_routes.router)
-router.include_router(audit_routes.router)
-router.include_router(public.router)
+router.include_router(media.router)
 
 __all__ = ["router"]

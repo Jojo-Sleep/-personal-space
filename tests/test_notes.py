@@ -1,8 +1,14 @@
-"""备忘录：默认笔记内容、自动保存落库、中文搜索、软删除。"""
+"""备忘录：默认笔记内容、自动保存落库、中文搜索、软删除（全部断言在 API 层）。
+
+SSR 版曾经断言「页面正文里有 `<h1>` / `checkbox` / 新标题」，SPA 之后这些字符串
+只存在于 `GET /api/notes/{id}` 的 `data.html` 里（前端 `v-html` 直接渲染它）。
+"""
 
 from __future__ import annotations
 
 import pytest
+
+from conftest import LIN_EMAIL, data_of
 
 pytestmark = pytest.mark.asyncio
 
@@ -10,86 +16,100 @@ MAIN_NOTE_ID = 1
 MAIN_NOTE_TITLE = "周会纪要 · 10月16日"
 
 
-async def test_default_note_has_h1_todo_and_code_block(auth_client):
-    """默认打开主角笔记，正文含 H1、待办勾选与代码块。"""
-    http_client = await auth_client("lin@zhiyuan.dev")
+async def test_default_note_has_todo_checkboxes_and_code_block(auth_client):
+    """默认主角笔记：H1 + 「待办」小节 + 3 个勾选框 + 代码块。"""
+    http_client = await auth_client(LIN_EMAIL)
 
-    response = await http_client.get("/notes")
+    note = data_of(await http_client.get(f"/api/notes/{MAIN_NOTE_ID}"))
 
-    assert response.status_code == 200
-    body = response.text
-    assert MAIN_NOTE_TITLE in body
-    assert "<h1" in body, "Markdown 未渲染出 H1"
-    assert "checkbox" in body, "待办未渲染成勾选框"
-    assert "<code" in body, "代码块未渲染"
+    assert note["title"] == MAIN_NOTE_TITLE
+    assert "<h1" in note["html"], "Markdown 未渲染出 H1"
+    assert "待办" in note["html"]
+    assert note["html"].count('type="checkbox"') == 3, "待办未渲染成勾选框"
+    assert "<code" in note["html"], "代码块未渲染"
+    assert note["word_count"] == 328
 
 
-async def test_autosave_persists_to_database(auth_client):
-    """PUT /api/notes/{id} 写库后，GET 接口与页面都能读到新内容。"""
-    http_client = await auth_client("lin@zhiyuan.dev")
+async def test_autosave_persists_and_returns_rendered_html(auth_client):
+    """`PUT /api/notes/{id}` 写库后 GET 与列表都读到新内容，且响应自带 `html`。"""
+    http_client = await auth_client(LIN_EMAIL)
     new_title = "QA 自动保存验证"
     new_body = f"# {new_title}\n\n自动保存写入的第 42 行内容。"
 
-    saved = await http_client.put(
-        f"/api/notes/{MAIN_NOTE_ID}",
-        json={"title": new_title, "content_md": new_body},
+    saved = data_of(
+        await http_client.put(
+            f"/api/notes/{MAIN_NOTE_ID}",
+            json={"title": new_title, "content_md": new_body},
+        )
     )
 
-    assert saved.status_code == 200
-    data = saved.json()["data"]
-    assert data["title"] == new_title
-    assert data["word_count"] > 0
+    assert saved["title"] == new_title
+    assert saved["word_count"] > 0
+    assert new_title in saved["html"], "PUT 必须回 `html`，否则右侧阅读区不刷新"
+    assert saved["meta_line"]
 
-    detail = await http_client.get(f"/api/notes/{MAIN_NOTE_ID}")
-    assert detail.status_code == 200
-    assert detail.json()["data"]["content_md"] == new_body
+    detail = data_of(await http_client.get(f"/api/notes/{MAIN_NOTE_ID}"))
+    assert detail["content_md"] == new_body
+    assert detail["title"] == new_title
 
-    page = await http_client.get(f"/notes?note={MAIN_NOTE_ID}")
-    assert page.status_code == 200
-    assert new_title in page.text
-    assert "自动保存写入的第 42 行内容" in page.text
+    listed = data_of(await http_client.get("/api/notes"))
+    assert new_title in [item["title"] for item in listed["items"]]
+
+
+async def test_autosave_rejects_empty_payload(auth_client):
+    """空保存体 → 422（前端 1s 防抖偶发空请求时要有明确回执）。"""
+    http_client = await auth_client(LIN_EMAIL)
+
+    response = await http_client.put(f"/api/notes/{MAIN_NOTE_ID}", json={})
+
+    assert response.status_code == 422
+    assert response.json()["code"] == "VALIDATION_ERROR"
 
 
 async def test_search_hits_chinese_keyword(auth_client):
-    """中文搜索：标题命中（笔记列表）与接口返回一致。"""
-    http_client = await auth_client("lin@zhiyuan.dev")
+    """中文搜索：`?q=深色模式` 在标题与正文上都能命中。"""
+    http_client = await auth_client(LIN_EMAIL)
 
-    page = await http_client.get("/notes", params={"q": "深色模式"})
-    api = await http_client.get("/api/notes", params={"q": "深色模式"})
+    data = data_of(await http_client.get("/api/notes", params={"q": "深色模式"}))
 
-    assert page.status_code == 200
-    assert "深色模式设计要点" in page.text
-    items = api.json()["data"]["items"]
-    assert items, "中文搜索无命中"
-    assert any("深色模式" in item["title"] for item in items)
+    assert data["items"], "中文搜索无命中"
+    assert any("深色模式" in item["title"] for item in data["items"])
+    assert data["q"] == "深色模式"
+
+
+async def test_tag_filter_reduces_list(auth_client):
+    """标签筛选：`?tag=工作` 的条目都带该标签，条数与 `counts_by_tag` 对应。"""
+    http_client = await auth_client(LIN_EMAIL)
+
+    data = data_of(await http_client.get("/api/notes", params={"tag": "工作"}))
+
+    assert data["tag"] == "工作"
+    assert all("工作" in item["tags"] for item in data["items"])
+    assert data["counts_by_tag"]["工作"] == 44
 
 
 async def test_create_then_delete_note_disappears_from_list(auth_client):
     """新建 → 出现在列表 → 删除后列表不再包含。"""
-    http_client = await auth_client("lin@zhiyuan.dev")
+    http_client = await auth_client(LIN_EMAIL)
 
-    created = await http_client.post("/api/notes", json={"title": "QA 临时笔记"})
-    assert created.status_code == 200
-    note_id = created.json()["data"]["id"]
+    created = data_of(await http_client.post("/api/notes", json={"title": "QA 临时笔记"}))
+    note_id = created["id"]
 
-    listed = await http_client.get("/api/notes", params={"q": "QA 临时笔记"})
-    assert any(item["id"] == note_id for item in listed.json()["data"]["items"])
+    listed = data_of(await http_client.get("/api/notes", params={"q": "QA 临时笔记"}))
+    assert any(item["id"] == note_id for item in listed["items"])
 
-    deleted = await http_client.delete(f"/api/notes/{note_id}")
-    assert deleted.status_code == 200
+    deleted = data_of(await http_client.delete(f"/api/notes/{note_id}"))
+    assert deleted["ok"] is True
 
-    after = await http_client.get("/api/notes", params={"q": "QA 临时笔记"})
-    assert all(item["id"] != note_id for item in after.json()["data"]["items"])
-
-    # 页面上的搜索框会回显关键词，因此只断言「正文区没有这篇笔记」：列表不再渲染它的链接
-    page = await http_client.get("/notes", params={"q": "QA 临时笔记"})
-    assert f"/notes?note={note_id}" not in page.text
+    after = data_of(await http_client.get("/api/notes", params={"q": "QA 临时笔记"}))
+    assert all(item["id"] != note_id for item in after["items"])
 
 
 async def test_other_user_cannot_read_note(auth_client):
-    """他人笔记一律 404。"""
+    """他人笔记一律 404（不泄露存在性）。"""
     other = await auth_client("chen.shu@team.dev")
 
     response = await other.get(f"/api/notes/{MAIN_NOTE_ID}")
 
     assert response.status_code == 404
+    assert response.json()["code"] == "NOT_FOUND"

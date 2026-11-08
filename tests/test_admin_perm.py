@@ -1,8 +1,15 @@
-"""后台权限隔离：只读审计员对写接口全 403，超管同样操作成功。"""
+"""后台权限隔离：只读审计员对写接口全 403，超管同样操作成功。
+
+全部断言在 `/api/*` 与两条显式后端路由（`/admin/audit/export.csv`、`/api/admin/audit/export.csv`）上。
+后台页面路由已由 SPA 承担（任何身份都是 200 空壳），「UI 隐藏」由 `meta.cap` 在前端做，
+「API 403」由本文件守住——两者是双保险，缺一不可。
+"""
 
 from __future__ import annotations
 
 import pytest
+
+from conftest import data_of
 
 pytestmark = pytest.mark.asyncio
 
@@ -147,10 +154,18 @@ async def test_export_writes_itself_to_audit_chain(auth_client, dbsession):
     assert int(after.scalar_one()) == before_count + 1
 
 
-async def test_audit_page_hidden_from_group_admin_settings(auth_client):
-    """组管理员没有 settings:view：/admin/settings → 403。"""
+async def test_group_admin_lacks_settings_cap(auth_client):
+    """组管理员没有 `settings:view`：bootstrap 的 caps 里查不到，`can_settings` 为 False。
+
+    SPA 之后「有没有权限」不再由服务端 302 决定：`/admin/settings` 对任何管理员都
+    返回 200 的空壳，`AdminSettingsView` 按 `auth.canSettings` 渲染「无权限」面板。
+    所以这里断言的是**能力位**，而不是页面状态码。
+    """
     ops = await auth_client("ops@zhiyuan.dev")
 
-    response = await ops.get("/admin/settings")
+    data = data_of(await ops.get("/api/bootstrap"))
 
-    assert response.status_code == 403
+    assert data["admin"] is not None
+    assert "settings:view" not in data["admin"]["caps"]
+    assert data["admin"]["can_settings"] is False
+    assert "users:write" in data["admin"]["caps"], "组管理员仍应能改用户"

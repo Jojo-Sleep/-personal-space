@@ -1,4 +1,8 @@
-"""云空间：面包屑、目录项数、上传/上限/配额、软删除与还原、viewer 越权。"""
+"""云空间（D2/M2）：面包屑、目录项数、上传/上限/配额、软删除与还原、viewer 越权。
+
+全部断言在 `/api/files*` 上：SPA 的 `DriveView` 只是把这批 JSON 喂给 `FileRow` /
+`Drawer` / 分页组件。页面壳本身由 `test_pages.py` 负责，不在这里重复。
+"""
 
 from __future__ import annotations
 
@@ -6,6 +10,7 @@ import pytest
 from sqlalchemy import select
 
 from app.models.file import FileNode
+from conftest import LIN_EMAIL, VIEWER_EMAIL, data_of
 
 pytestmark = pytest.mark.asyncio
 
@@ -28,69 +33,100 @@ async def _node_id(db_session, name: str, *, is_dir: bool = True) -> int:
 
 async def _quota(http_client) -> dict:
     """读取个人空间配额视图。"""
-    response = await http_client.get("/api/files")
-    assert response.status_code == 200
-    return response.json()["data"]["quota"]
+    return data_of(await http_client.get("/api/files"))["quota"]
 
 
 async def test_breadcrumb_three_levels(auth_client, dbsession):
-    """云空间 / 设计稿 / 2026-Q4 三级均可访问且面包屑完整。"""
-    http_client = await auth_client("lin@zhiyuan.dev")
-    design_id = await _node_id(dbsession, "设计稿")
+    """云空间 / 设计稿 / 2026-Q4 三级面包屑完整且顺序正确。"""
+    http_client = await auth_client(LIN_EMAIL)
     q4_id = await _node_id(dbsession, "2026-Q4")
 
-    root = await http_client.get("/drive")
-    design = await http_client.get(f"/drive?folder={design_id}")
-    q4 = await http_client.get(f"/drive?folder={q4_id}")
+    data = data_of(await http_client.get("/api/files", params={"folder": q4_id}))
 
-    assert root.status_code == 200
-    assert design.status_code == 200
-    assert q4.status_code == 200
-    assert "设计稿" in design.text
-    body = q4.text
-    assert "设计稿" in body and "2026-Q4" in body
-    assert body.index("设计稿") < body.index("2026-Q4"), "面包屑顺序应为 云空间 / 设计稿 / 2026-Q4"
+    names = [crumb["name"] for crumb in data["breadcrumb"]]
+    assert names == ["云空间", "设计稿", "2026-Q4"], f"面包屑顺序不对：{names}"
+    assert data["breadcrumb"][-1]["current"] is True
+    assert data["breadcrumb"][0]["href"] == "/drive?folder="
+    assert data["root"]["label"] == "云空间"
+    assert data["root"]["owner_type"] == "user"
 
 
 async def test_q4_lists_two_folders_and_six_files(auth_client, dbsession):
     """2026-Q4 目录 8 项 = 2 文件夹 + 6 文件（PRD §6.4）。"""
-    http_client = await auth_client("lin@zhiyuan.dev")
+    http_client = await auth_client(LIN_EMAIL)
     q4_id = await _node_id(dbsession, "2026-Q4")
 
-    response = await http_client.get(f"/api/files?folder={q4_id}")
+    data = data_of(await http_client.get("/api/files", params={"folder": q4_id}))
 
-    assert response.status_code == 200
-    items = response.json()["data"]["items"]
-    assert len(items) == 8, f"2026-Q4 应为 8 项，实际 {len(items)}"
-    dirs = [item for item in items if item["is_dir"]]
-    files = [item for item in items if not item["is_dir"]]
-    assert len(dirs) == 2
-    assert len(files) == 6
+    assert data["total"] == 8, f"2026-Q4 应为 8 项，实际 {data['total']}"
+    dirs = [item for item in data["items"] if item["is_dir"]]
+    files = [item for item in data["items"] if not item["is_dir"]]
+    assert len(dirs) == 2 and len(files) == 6
     assert {item["name"] for item in dirs} == {"首页改版", "组件库"}
 
 
+async def test_root_listing_exposes_masks_root_and_sort_options(auth_client):
+    """`/api/files` 的 SPA 新增语义字段齐全（masks / root / spaces / sort_options）。"""
+    http_client = await auth_client(LIN_EMAIL)
+
+    data = data_of(await http_client.get("/api/files"))
+
+    assert data["masks"] == {
+        "can_upload": True,
+        "can_edit": True,
+        "can_delete": True,
+        "can_share": True,
+    }
+    assert data["root"]["label"] == "云空间"
+    assert set(data) >= {"items", "breadcrumb", "total", "quota", "masks", "root", "spaces",
+                         "sort_options", "view", "trash"}
+    assert len(data["sort_options"]) >= 4
+
+
+async def test_trash_mode_only_allows_delete(auth_client):
+    """`trash=1`：masks 只保留 `can_delete`，并给出回收站横幅与条数。"""
+    http_client = await auth_client(LIN_EMAIL)
+
+    data = data_of(await http_client.get("/api/files", params={"trash": 1}))
+
+    assert data["trash"] is True
+    assert data["masks"] == {
+        "can_upload": False,
+        "can_edit": False,
+        "can_delete": True,
+        "can_share": False,
+    }
+    assert data["trash_count"] == len(data["items"]) > 0
+    assert "仍占用配额" in data["trash_banner"]
+
+
 async def test_upload_under_limit_increases_quota(auth_client):
-    """≤10MB 上传成功，配额已用同步增加。"""
-    http_client = await auth_client("lin@zhiyuan.dev")
+    """≤10MB 上传成功：返回的 `size` 与写入字节一致，配额已用同步增加。"""
+    http_client = await auth_client(LIN_EMAIL)
     before = await _quota(http_client)
     payload = b"qa-upload-" * 1024  # 11 KB
 
-    response = await http_client.post(
-        "/api/files/upload",
-        files={"file": ("qa-小文件.txt", payload, "text/plain")},
-        data={"owner_type": "user"},
+    data = data_of(
+        await http_client.post(
+            "/api/files/upload",
+            files={"file": ("qa-小文件.txt", payload, "text/plain")},
+            data={"owner_type": "user"},
+        )
     )
 
-    assert response.status_code == 200
-    data = response.json()["data"]
     assert data["size"] == len(payload)
+    assert data["name"] == "qa-小文件.txt"
     assert data["quota"]["used"] == before["used"] + len(payload)
     assert data["quota"]["occupied"] == before["occupied"] + len(payload)
 
+    # 字节一致性：下载回来的内容必须与上传完全相等
+    downloaded = await http_client.get(f"/api/files/{data['node_id']}/download")
+    assert downloaded.content == payload
+
 
 async def test_upload_over_limit_rejected(auth_client):
-    """10MB 上限：超限被拒，提示「演示版单文件上限 10MB」，且不写配额。"""
-    http_client = await auth_client("lin@zhiyuan.dev")
+    """10MB 上限：超限被拒（413 FILE_TOO_LARGE），且不写配额。"""
+    http_client = await auth_client(LIN_EMAIL)
     before = await _quota(http_client)
 
     response = await http_client.post(
@@ -109,42 +145,43 @@ async def test_upload_over_limit_rejected(auth_client):
 
 async def test_soft_delete_moves_to_trash_without_freeing_quota(auth_client):
     """软删除：进回收站、occupied 不变、trash 增加；还原后回到列表。"""
-    http_client = await auth_client("lin@zhiyuan.dev")
-    upload = await http_client.post(
-        "/api/files/upload",
-        files={"file": ("qa-待删除.txt", b"delete-me" * 100, "text/plain")},
-        data={"owner_type": "user"},
+    http_client = await auth_client(LIN_EMAIL)
+    payload = b"delete-me" * 100
+    upload = data_of(
+        await http_client.post(
+            "/api/files/upload",
+            files={"file": ("qa-待删除.txt", payload, "text/plain")},
+            data={"owner_type": "user"},
+        )
     )
-    node_id = upload.json()["data"]["node_id"]
+    node_id = upload["node_id"]
     before = await _quota(http_client)
 
-    deleted = await http_client.delete(f"/api/files/{node_id}")
+    deleted = data_of(await http_client.delete(f"/api/files/{node_id}"))
 
-    assert deleted.status_code == 200
-    after = deleted.json()["data"]["quota"]
+    after = deleted["quota"]
     assert after["occupied"] == before["occupied"], "软删除不应释放配额总量"
-    assert after["trash"] == before["trash"] + len("delete-me" * 100)
-    assert after["used"] == before["used"] - len("delete-me" * 100)
+    assert after["trash"] == before["trash"] + len(payload)
+    assert after["used"] == before["used"] - len(payload)
 
-    trash = await http_client.get("/drive/trash")
-    assert trash.status_code == 200
-    assert "qa-待删除.txt" in trash.text
+    trash = data_of(await http_client.get("/api/files", params={"trash": 1}))
+    assert "qa-待删除.txt" in {item["name"] for item in trash["items"]}
 
-    listing = await http_client.get("/api/files")
-    assert "qa-待删除.txt" not in {item["name"] for item in listing.json()["data"]["items"]}
+    listing = data_of(await http_client.get("/api/files"))
+    assert "qa-待删除.txt" not in {item["name"] for item in listing["items"]}
 
-    restored = await http_client.post(f"/api/files/{node_id}/restore")
+    restored = data_of(await http_client.post(f"/api/files/{node_id}/restore"))
+    assert restored["ok"] is True
 
-    assert restored.status_code == 200
-    listing_after = await http_client.get("/api/files")
-    assert "qa-待删除.txt" in {item["name"] for item in listing_after.json()["data"]["items"]}
-    trash_after = await http_client.get("/drive/trash")
-    assert "qa-待删除.txt" not in trash_after.text
+    listing_after = data_of(await http_client.get("/api/files"))
+    assert "qa-待删除.txt" in {item["name"] for item in listing_after["items"]}
+    trash_after = data_of(await http_client.get("/api/files", params={"trash": 1}))
+    assert "qa-待删除.txt" not in {item["name"] for item in trash_after["items"]}
 
 
 async def test_viewer_cannot_create_folder_in_space(auth_client):
-    """李潇（设计共建 viewer，ACL 再收窄到 VIEW）建目录 → 403。"""
-    viewer = await auth_client("li.yang@team.dev")
+    """李潇（设计共建 viewer）建目录 → 403 FORBIDDEN。"""
+    viewer = await auth_client(VIEWER_EMAIL)
 
     response = await viewer.post(
         "/api/folders",
@@ -167,18 +204,27 @@ async def test_owner_cannot_read_other_users_node(auth_client):
 
 
 async def test_drive_grid_view_and_sort(auth_client):
-    """P1：网格视图与排序参数均可用。"""
-    http_client = await auth_client("lin@zhiyuan.dev")
+    """网格视图与排序参数：文件夹永远在前，同组内按名称升序。"""
+    http_client = await auth_client(LIN_EMAIL)
 
-    grid = await http_client.get("/drive?view=grid&sort=name")
-    api = await http_client.get("/api/files?view=grid&sort=name")
+    data = data_of(await http_client.get("/api/files", params={"view": "grid", "sort": "name"}))
 
-    assert grid.status_code == 200
-    assert api.status_code == 200
-    items = api.json()["data"]["items"]
-    # 约定：文件夹永远排在文件前面，同组内按名称升序
+    assert data["view"] == "grid"
+    items = data["items"]
     dirs = [item["name"] for item in items if item["is_dir"]]
     files = [item["name"] for item in items if not item["is_dir"]]
     assert dirs == sorted(dirs), "文件夹应按名称升序"
     assert files == sorted(files), "文件应按名称升序"
-    assert items[: len(dirs)] == [item for item in items if item["is_dir"]], "文件夹应排在前面"
+    assert [item["is_dir"] for item in items] == sorted(
+        (item["is_dir"] for item in items), reverse=True
+    ), "文件夹应排在前面"
+
+
+async def test_search_filters_directory_listing(auth_client):
+    """`?q=` 在当前目录内过滤（文件名包含关键词）。"""
+    http_client = await auth_client(LIN_EMAIL)
+
+    data = data_of(await http_client.get("/api/files", params={"q": "设计稿"}))
+
+    assert data["items"], "「设计稿」应有命中"
+    assert all("设计稿" in item["name"] for item in data["items"])

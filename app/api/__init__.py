@@ -82,8 +82,8 @@ async def api_admin(
 ) -> AdminUser:
     """接口层后台身份：没有 `admin_user` 行 → 403（不是 302 跳 `/space`）。
 
-    与 `deps.current_admin`（页面用，302）并存：页面路由本轮保留，
-    接口一律走这里，SPA 才能按 `code` 区分「未登录」与「无权限」。
+    这是**唯一**的后台身份依赖：页面已由 SPA 渲染，后端不再有 302 依赖，
+    SPA 据此按 `code` 区分「未登录」(401) 与「无权限」(403)。
     """
     result = await db.execute(select(AdminUser).where(AdminUser.user_id == user.id))
     admin = result.scalar_one_or_none()

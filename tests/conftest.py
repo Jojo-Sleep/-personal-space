@@ -6,6 +6,11 @@
    复制一份，既省掉重复 seed 的成本，又保证用例之间互不影响；
 3. 每个测试替换 `app.db.session.SessionLocal/engine` 与 storage 单例，
    并清空进程内缓存（提取码限流）与登录失败计数。
+
+SPA 改造后的登录方式（重要）：
+    页面路由 `/login` 现在返回 `dist/index.html`（空壳），**不再接受表单 POST**。
+    认证统一走 `POST /api/auth/login`（JSON）→ `Set-Cookie: zsid`，
+    与浏览器里 `fetch('/api/auth/login')` 的路径完全一致。
 """
 
 from __future__ import annotations
@@ -15,6 +20,7 @@ import os
 import shutil
 import tempfile
 from pathlib import Path
+from typing import Any
 
 import pytest
 import pytest_asyncio
@@ -54,6 +60,15 @@ from app.services import storage as storage_service  # noqa: E402
 
 BASE_URL = "http://testserver"
 
+# 演示账号（种子固定）
+LIN_EMAIL = "lin@zhiyuan.dev"
+ADMIN_EMAIL = "admin@zhiyuan.dev"
+AUDITOR_EMAIL = "auditor@zhiyuan.dev"
+OPS_EMAIL = "ops@zhiyuan.dev"
+VIEWER_EMAIL = "li.yang@team.dev"
+MEMBER_EMAIL = "chen.shu@team.dev"
+FULL_QUOTA_EMAIL = "wang.xiao@team.dev"
+
 
 def pytest_configure(config: pytest.Config) -> None:
     """注册一条精确的 warning 过滤（见报告 R-10）。
@@ -70,14 +85,42 @@ def pytest_configure(config: pytest.Config) -> None:
         ":pytest.PytestUnhandledThreadExceptionWarning",
     )
 
+
+def data_of(response: httpx.Response) -> Any:
+    """解包 `{code, data, message}` 并断言 `code == "OK"`（成功响应专用）。"""
+    assert response.status_code == 200, (
+        f"期望 200，实际 {response.status_code}：{response.text[:300]}"
+    )
+    body = response.json()
+    assert body["code"] == "OK", f"期望 code=OK，实际 {body}"
+    return body["data"]
+
+
+def err_of(response: httpx.Response) -> dict[str, Any]:
+    """解包失败响应体（`{code, data, message}`），并断言确实是失败结构。"""
+    body = response.json()
+    assert set(body) == {"code", "data", "message"}, f"响应不是统一错误结构：{body}"
+    assert body["code"] != "OK", f"期望失败，实际成功：{body}"
+    return body
+
+
 __all__ = [
+    "ADMIN_EMAIL",
+    "AUDITOR_EMAIL",
     "BASE_URL",
     "DEMO_PASSWORD",
+    "FULL_QUOTA_EMAIL",
+    "LIN_EMAIL",
+    "MEMBER_EMAIL",
+    "OPS_EMAIL",
+    "VIEWER_EMAIL",
     "app",
     "auth_client",
     "client",
+    "data_of",
     "db",
     "dbsession",
+    "err_of",
     "pytest",
 ]
 
@@ -100,7 +143,6 @@ def _attach_pragmas(engine) -> None:
             cursor.execute("PRAGMA busy_timeout=5000")
         finally:
             cursor.close()
-
 
 def _new_engine(db_path: Path):
     """按临时库路径建异步引擎（WAL + 外键）。"""
@@ -212,19 +254,25 @@ async def client(db):
 
 @pytest_asyncio.fixture
 async def auth_client(db):
-    """`auth_client(email)` 工厂：登录后返回带 Cookie 的客户端。"""
+    """`auth_client(email)` 工厂：走 `POST /api/auth/login` 登录，返回带 Cookie 的客户端。"""
     created: list[httpx.AsyncClient] = []
 
-    async def _login(email: str, password: str = DEMO_PASSWORD) -> httpx.AsyncClient:
+    async def _login(
+        email: str, password: str = DEMO_PASSWORD, *, remember: bool = False
+    ) -> httpx.AsyncClient:
         http_client = _make_client()
         created.append(http_client)
         response = await http_client.post(
-            "/login", data={"email": email, "password": password}
+            "/api/auth/login",
+            json={"email": email, "password": password, "remember": remember},
         )
-        assert response.status_code == 303, (
+        assert response.status_code == 200, (
             f"登录 {email} 未成功：status={response.status_code} "
             f"body={response.text[:300]}"
         )
+        payload = response.json()
+        assert payload["code"] == "OK", f"登录 {email} 返回失败：{payload}"
+        assert payload["data"]["ok"] is True, f"登录 {email} 未通过：{payload}"
         assert settings.SESSION_COOKIE in http_client.cookies, f"{email} 登录后未写入会话 Cookie"
         return http_client
 

@@ -60,7 +60,8 @@ async function load(silent = false) {
     attemptsLeft.value = data.attempts_left || 0
     blocked.value = Boolean(data.blocked)
     uploadMaxMb.value = data.upload_max_mb || 10
-    document.title = data.link ? `${data.link.title} · 知远空间` : '分享链接 · 知远空间'
+    // 标题交给路由守卫（`meta.title = '分享链接'`）统一设置，页面不再覆盖 ——
+    // 否则同一条链接的标签页标题会随分享标题变，规范里没有这个例外。
   } catch (error) {
     state.value = 'invalid'
     link.value = null
@@ -127,7 +128,6 @@ async function submitUpload() {
     })
     state.value = 'done'
     pickedFile.value = null
-    document.title = '已收到 · 知远空间'
   } catch (error) {
     toast.error(error)
   } finally {

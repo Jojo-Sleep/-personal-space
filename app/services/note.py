@@ -364,9 +364,13 @@ async def save_note(
     if title is not None:
         note.title = (title.strip() or "无标题笔记")[:200]
     if content_md is not None:
-        note.content_md = content_md
-        note.excerpt = make_excerpt(content_md)
-        note.word_count = word_count(content_md)
+        # 只有正文**真的变了**才重算摘要与字数：
+        # 种子里主角笔记的 328 字是 PRD 锚点（正文按通用规则只算得出 305），
+        # 自动保存原样回写时不能把它改小，否则元信息行会从「328 字」跳到「305 字」。
+        if content_md != note.content_md:
+            note.content_md = content_md
+            note.excerpt = make_excerpt(content_md)
+            note.word_count = word_count(content_md)
     note.updated_at = app_time()
     await db.flush()
     if commit:

@@ -201,3 +201,16 @@ function placeholder(feature, dep) {
   </nav>
   </div>
 </template>
+
+<style scoped>
+/* 侧栏空间切换卡：设计稿是**两行**（标题一行、`切换 · 新建共享空间 ›` 一行）。
+   `app.css` 里 `.sidebar__switch-meta` 只有 `min-width: 0`，两个 inline span 会挤在一行，
+   这里补上纵向排布（只作用于本组件插槽内的元素，不改设计系统 CSS）。 */
+.sidebar__switch-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  text-align: left;
+}
+</style>

@@ -1,68 +1,43 @@
 # 知远空间（Personal Space）
 
-个人空间网站演示版：**云盘 + 备忘录 + 共享协作 + 管理后台**，单进程 FastAPI 应用，
-SSR + 原生 JS 岛屿，零外部服务（不需要 Docker / PostgreSQL / Redis / S3 / Celery）。
+个人空间网站演示版：**云盘 + 备忘录 + 共享协作 + 管理后台**。
 
-## 一条命令启动
+- **前端**：Vite + Vue 3 + Vue Router + Pinia（单页应用，源码在 `frontend/`）
+- **后端**：FastAPI，纯 JSON API + 静态托管（不再渲染任何 HTML）
+- **零外部服务**：不需要 Docker / PostgreSQL / Redis / S3 / Celery，`data/app.db`（SQLite）一把梭
+
+## 一条命令启动（生产口径）
 
 ```powershell
+cd frontend; npm ci; npm run build; cd ..
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --port 8000
 ```
 
-或（不经过 uv 的依赖解析，断网可用）：
+打开 <http://127.0.0.1:8000/> —— 后端把 `app/static/dist/index.html` 交给浏览器，前端路由接管全部页面。
+
+> 首次跑必须 `npm run build`，否则页面路径会返回 **503 `APP_NOT_BUILT`**（提示"前端产物缺失"），
+> 这是故意的：比"白屏 + 控制台一堆 404"好排查得多。
+
+### 开发模式（单一来源 8000，推荐）
 
 ```powershell
-uv run --no-project --python .venv/Scripts/python.exe -m uvicorn app.main:app --port 8000
+# 终端 1：持续构建（改前端代码自动落 dist）
+cd frontend; npm run watch
+
+# 终端 2：后端
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --port 8000
 ```
 
-打开 <http://127.0.0.1:8000/tokens> 可看到设计令牌总览页。
+刷新 <http://127.0.0.1:8000/> 即可看到最新前端。
+**为什么不再需要 5173**：`npm run watch` 的产物直接落在 `app/static/dist/`，`Origin === Host` 天然成立，
+同源校验（`security.same_origin`）没有代理转发的不确定性；也不存在"改了前端但后端没重启"的错配。
 
-> 注意：本机 `python -m pip` 无网络，**不要使用 pip**。需要装包时用
+> 仍保留 `npm run dev`（5173 + 代理到 8000）作为可选便利，但 `server.proxy` 里
+> **三个代理必须 `changeOrigin: false`** —— 改成 `true` 会让 `Host` 变成 `127.0.0.1:8000`
+> 而 `Origin` 还是 `localhost:5173`，导致**所有写操作 403（连登录都过不去）**。
+
+> 注意：本机 `python -m pip` 无网络，**不要用 pip**。需要装包时用
 > `uv pip install --python .venv/Scripts/python.exe <pkg>`。
-
-## Vue 3 SPA（前端改造中）
-
-前端已从「Jinja SSR + 原生 JS 岛屿」迁往 **Vite + Vue 3 + Vue Router + Pinia**，
-代码在 `frontend/`，构建产物直接落到 `app/static/dist/`。
-
-```powershell
-cd frontend
-npm run build          # 一次性构建 → ../app/static/dist（index.html + assets/*.js|css）
-npm run watch          # 持续构建（改代码自动落 dist）
-npm run dev            # 可选：5173 dev server + 代理到 8000（见下方"三条铁律"）
-```
-
-开发期的两种方式：
-
-| 方式 | 命令 | 说明 |
-|---|---|---|
-| 推荐（快、可热更） | `npm run dev` + 另开终端起 8000 | 5173 提供页面，`/api` `/thumb` `/static` 反向代理到 8000 |
-| 生产口径自检 | `npm run build` + `npm run preview` | 用构建产物验证，等价于 B7 之后的线上形态 |
-
-> **B7 之前** `/space`、`/drive` 等路径仍由旧 SSR 路由提供（本轮不删旧代码），
-> SPA 入口暂由 5173 承担；等 B7 删除 `web/` 并接上 `dist/index.html` 的 fallback 后，
-> 即可只留 8000 单一来源（届时以 `npm run watch` 为主路径）。
-
-**三条铁律（违反必出难查故障）**
-
-1. **`vite.config.js` 的 `base` 与 `createWebHistory` 的 base 故意不一致**：
-   `base` 只管资源（build 时 `/static/dist/`），路由 base 永远写死 `'/'`。
-   若把 `import.meta.env.BASE_URL` 传给 `createWebHistory`，生产路由会变成
-   `/static/dist/space`，**刷新即 404**。
-2. **代理 `changeOrigin: false`**：`security.same_origin()` 比的是 `Origin` 的 host 与请求
-   `Host`；改成 `true` 会让所有写请求（含登录 POST）403。
-3. **`/api/*` 永不返回 3xx**：未登录 401 JSON、无权限 403 JSON、登录密码错 200 + `{ok:false}`。
-   若 API 302 到登录页，`fetch` 会拿到 200 的 HTML → `response.json()` 解析失败 →
-   表现为「登录后整站白屏」而网络面板全是 200。
-
-**样式与格式化**
-
-- `app/static/css/{tokens,app,admin}.css` **一行不改、不打包**，由 `frontend/index.html` 用绝对路径
-  `<link>` 引入；`frontend/src/styles/spa.css` 只放 SPA 独有样式（首屏骨架、过渡、骨架条）。
-- 前端**不做时间与体积格式化**：一律渲染后端给的 `*_text` 字段（`smart_time` / `file_time` /
-  `used_text` / `expiry_text` …）。演示时钟锚定 `2026-10-18 17:00`，用 `new Date()` 算"3 分钟前"
-  会得到真实时间，`328 / 12.4 GB / 下午好` 会全部对不上。
-- 不引入 UI 组件库（Element Plus / Naive 等）：设计系统已手写好，再加一套会打架。
 
 ## 演示账号
 
@@ -88,30 +63,50 @@ npm run dev            # 可选：5173 dev server + 代理到 8000（见下方"�
 | 导出案件文件（CSV） | ✅ | ❌ | ❌ |
 | 校验全链 | ✅ | ✅ | ✅ |
 
-## 页面路由（17 条）
+## 页面路由（16 条，全部由 Vue Router 渲染）
 
-| # | 路由 | 页面 | 说明 |
+| # | 路径 | 页面 | 说明 |
 |---|---|---|---|
-| 1 | `GET /login` | 登录（纸间） | 失败计数 + 渐进延迟 + 人机验证 |
-| 2 | `POST /login` | — | 成功 303 + 签名 Cookie |
-| 3 | `POST /logout` | — | 撤销会话（`user_session.revoked`） |
-| 4 | `GET /space` | D1 我的空间 | 问候 / 4 张统计卡 / 最近 7 条 / 今日待办 / 最近笔记 / 共享动态 |
-| 5 | `GET /drive` | D2 云空间 | 面包屑 / 列表·网格 / 抽屉 / 上传下载 / 回收站 |
-| 6 | `GET /notes` | D3 备忘录 | Markdown 渲染 / 1 秒自动保存 / 搜索 / 标签 |
-| 7 | `GET /spaces` | D4 共享空间列表 | 4 个空间卡（成员数 / 配额） |
-| 8 | `GET /spaces/{id}` | D4 空间详情 | 成员表 + 两张链接卡 + 归属说明 |
-| 9 | `GET /s/{code}` | 公开分享页 | 四态：口令 gate / browse / deliver / done |
-| 10 | `GET /tokens` | 设计令牌 | 8 色 + 2 加深 / 字体 / 圆角 / 间距 / 断点 / 组件 |
-| 11 | `GET /admin` | G1 运营总览 | 4 KPI + 队列健康度 + 7 天柱状 + 3 条风险 + 4 队列 |
-| 12 | `GET /admin/users` | G2 用户与配额 | chips + 表格 + 分页 + 配额计算规则 4 条 |
-| 13 | `GET /admin/review` | G3 内容审核 | chips + 队列 + 批量条 + 右面板决策 |
-| 14 | `GET /admin/review/{id}` | G5 移动审核 | 单列 520 卡片 + 2×2 动作 + 跳过 |
-| 15 | `GET /admin/audit` | G4 审计日志 | 三档筛选 + 6 列表格 + 展开哈希 + 完整性卡 |
-| 16 | `GET /admin/settings` | 系统设置 / 共享策略 | 仅超管可见系统设置 |
-| 17 | `GET /healthz` | 健康检查 | 返回 `{status, db, seed_version}` |
+| 1 | `/login` | 登录（纸间） | 失败计数 + 渐进延迟 + 人机验证（L1 桌面 / L2 移动同组件） |
+| 2 | `/` | 分流 | 已登录按角色去 `/admin` 或 `/space`，未登录去 `/login` |
+| 3 | `/space` | D1 我的空间 | 问候 / 4 张统计卡 / 最近 7 条 / 今日待办 / 最近笔记 / 共享动态 |
+| 4 | `/drive` | D2 云空间 | 面包屑 / 列表·网格 / 排序 / 详情抽屉 / 上传 / 回收站入口 |
+| 5 | `/drive/trash` | D2 回收站 | 横幅 + 还原 / 彻底删除 / 清空 |
+| 6 | `/notes` | D3 备忘录 | Markdown 渲染 / 1s 自动保存 + Ctrl/Cmd+S / 搜索 / 标签 |
+| 7 | `/spaces` | D4 共享空间 | 4 个空间卡（成员数 / 配额 / 所有者） |
+| 8 | `/spaces/{id}` | D4 空间详情 | 成员表（改角色 / 移除）+ 链接卡（停用/启用）+ 归属说明 |
+| 9 | `/s/{code}` | 公开分享页 | 四态：gate / browse / deliver / done（免登录、noindex） |
+| 10 | `/tokens` | 设计令牌 | 色板 / 字体 / 圆角 / 间距 / 断点 / 组件样例（视觉基线） |
+| 11 | `/admin` | G1 运营总览 | 4 KPI + 队列健康度 + 7 天柱状 + 风险事件 + 队列待处理 |
+| 12 | `/admin/users` | G2 用户与配额 | chips + 6 列表格 + 分页 + 配额计算规则 |
+| 13 | `/admin/review` | G3 内容审核 | chips + 队列 + 多选批量条 + 右 420 决策面板 + `A/R/E/↑` 快捷键 |
+| 14 | `/admin/review/{id}` | G5 移动审核 | 单列 520 卡片 + 2×2 动作 + 跳过 |
+| 15 | `/admin/audit` | G4 审计日志 | 三档筛选 + 6 列表格（可展开哈希）+ 完整性卡 + 校验全链 + CSV 导出 |
+| 16 | `/admin/settings` | 系统设置 / 共享策略 | 仅超管可见（非超管渲染"无权限"面板） |
 
-配套 `/api/*`（统一 `{code,data,message}`）：文件增删改、笔记保存、空间成员、审核决策、
-审计校验与导出（`POST /api/admin/audit/verify`、`GET /api/admin/audit/export.csv`）。
+**后端只保留三条非 JSON 路由**（`app/web/media.py`）：
+
+| 路由 | 为什么留 |
+|---|---|
+| `GET /thumb/{node_id}` | SPA 的 `<img>` 直接引用；未登录 **401 JSON**、非成员 **404** |
+| `GET /admin/audit/export.csv` | 流式 CSV（带 BOM），前端用 `<a download>` 触发 |
+| `GET /favicon.ico` | 浏览器自动请求，302 到静态 SVG |
+
+除此之外的页面路径统一由 `GET /{full_path:path}` 返回 `dist/index.html`；
+`/api/*`、`/static/*`、带扩展名的路径**不会**被 fallback 吞掉（缺失即 404 JSON）。
+
+## API 契约
+
+全部返回 `{code, data, message}`：
+
+- 成功 `HTTP 200 + code="OK"`
+- 未登录 **401** `UNAUTHORIZED`（前端跳 `/login?next=`）
+- 已登录无权限 **403** `FORBIDDEN`（前端 toast，不跳转）
+- 入参错误 **422** `VALIDATION_ERROR`
+- **`POST /api/auth/login` 密码错 → 200 + `{ok:false, remaining}`**（不是 401，否则会被 401 拦截器当成会话失效）
+
+主要端点：`/api/bootstrap`、`/api/auth/{login,logout}`、`/api/dashboard`、`/api/files*`、`/api/notes*`、
+`/api/spaces*`、`/api/review*`、`/api/audit`、`/api/admin/*`、`/api/share/{code}*`。
 
 ## 重置演示状态
 
@@ -130,46 +125,40 @@ Remove-Item -Recurse -Force data
 
 ```
 app/
-  main.py          create_app()：lifespan（建目录/建表/seed）、静态挂载、异常处理器、模板过滤器
+  main.py          create_app()：lifespan、静态挂载、JSON 异常处理、SPA fallback
   config.py        品牌常量、DB/存储路径、演示时钟（2026-10-18 17:00 +08:00）
-  deps.py          依赖注入：get_db / current_user / require_user / current_admin / api_* / ctx() / render()
+  deps.py          get_db / current_user / media_user / resolve_theme（无模板上下文）
   security.py      argon2 密码哈希、会话签名、Cookie、同源校验、限流计数
   errors.py        AppError 及 404/403/422/409 子类
   db/              base（声明基类/演示时钟/dump_json）、session（WAL 引擎）、seed、seed_content
   models/          23 张表：user / note / file / space / share / ops / admin
-  services/        quota（配额记账）、audit（哈希链 + G4 查询导出）、file / note / space /
-                   share / permission / stats（D1 + G1）/ admin（G2）/ review（G3·G5）
-  web/             （B7 待删）auth / dashboard / drive / notes / spaces / public / admin / review / audit
-  api/             SPA 用 JSON 接口：auth（bootstrap/login/logout）/ misc（dashboard）/ file / note /
-                   space / admin / share
-  templates/       （B7 待删）base.html、admin/base.html、macros.html、tokens.html、各页面模板
+  services/        quota / audit（哈希链）/ file / note / space / share / permission / stats / admin / review
+  api/             SPA 用 JSON 接口：auth / misc / file / note / space / admin / share
+  web/             media.py：缩略图 / 审计 CSV / favicon（仅此三条）
   static/css/      tokens.css（唯一允许 HEX）、app.css、admin.css（全部 .admin-shell 作用域）
-  static/js/       （B7 待删）shell.js、drive.js、notes.js、share.js、admin.js、review.js、audit.js
-  static/dist/     Vite 构建产物（gitignore），入口 index.html + assets/
-frontend/          Vue 3 SPA 源码（vite.config.js / index.html / src/{api,stores,components,layouts,router,styles,utils,views}）
-data/              app.db（SQLite WAL）、files/（占位文件）、thumbs/、exports/
+  static/dist/     Vite 构建产物（gitignore）
+frontend/          Vue 3 SPA：src/{api,stores,components,layouts,router,styles,utils,views}
+data/              app.db（SQLite WAL）、files/、thumbs/、exports/
 ```
 
 ## 约定（必须遵守）
 
-1. `app/static/css/tokens.css` 是**唯一**允许出现 HEX 色值的文件，其余 CSS 只能用 `var(--color-*)`。
-2. `web/` 与 `api/` 不直接写 `session.add()` / `select()`，只调 `services/`。
-3. 模板里不写业务数字（328 / 96 / 17 / 1,286 等），全部从上下文取或从 `stat_snapshot` 读。
-4. 时间一律走演示时钟：`app_time()` 返回固定锚点，落库为 naive UTC，展示统一 `to_local()`（UTC+8）。
-5. 模板过滤器：`|num`（千分位）、`|filesize`（12.4 GB）、`|dt`（2026-10-18 17:00）、
-   `|clock`（17:02:11）、`|reltime`（12 分钟前）、`|smart`、`|filetime`、`|pct`。
-6. 前端零 CDN；SPA 用 Vue 3 + Vite（不引 UI 组件库），旧原生 ES module 岛屿在 B7 前保留。
-7. `?viewport=390` 走强制移动布局（`<html data-vp="390">` + `<body class="vp-mobile">` 双通道）；
+1. `app/static/css/tokens.css` 是**唯一**允许出现 HEX 色值的样式文件；`TokensView.vue` 是唯一允许出现 HEX 的页面。
+2. `api/` 与 `web/` 不直接写 `session.add()` / `select()`，只调 `services/`。
+3. 页面上不写业务数字：全部来自接口（`*_text` / `meta_line` / `stat_snapshot`）。
+4. 时间一律走演示时钟：`app_time()` 返回固定锚点，落库为 naive UTC，展示统一 `to_local()`（UTC+8）；
+   **前端不做任何时间/体积格式化**，只渲染后端给的字符串（否则 `328 / 12.4 GB / 下午好` 会全部对不上）。
+5. 前端零 CDN、不引 UI 组件库：设计系统手写在三份 CSS 里，组件直接复用其类名。
+6. `?viewport=390` 强制移动布局（`<html data-vp="390">` + `<body class="vp-mobile">` 双通道），
    SPA 下由 `frontend/index.html` 内联脚本 + `router.afterEach` 两处同步。
-8. `/api/*` **永不返回 3xx**：未登录 401、无权限 403、登录密码错 200 + `{ok:false}`。
-   `deps.require_user` / `deps.current_admin` 只在页面路由上 302，内部已按 `request.url.path`
-   兜底（`/api/` 前缀一律抛 401/403），即使误挂到 API 也不会退化成 302。
+7. `/api/*` **永不返回 3xx**：未登录 401、无权限 403、登录密码错 200；媒体资源未登录也是 401。
+8. SPA 的 URL 状态（`?note=`、`?tag=`、`?folder=`、`?panel=`、`?queue=`、`?item=`）一律 `router.replace`。
 
 ## 审计哈希链
 
 `audit_log` 是 append-only 链：`hash = sha256(prev_hash + 规范化字段串)`，`seq=1` 的 `prev_hash`
 为 64 个 `0`。业务写入时 `audit.append()` 与业务行**同事务**提交；`record_activity()`（活动流）
-在业务提交后独立事务写入，失败不影响业务。`GET /admin/audit` 的「校验全链」会从 `seq=1`
+在业务提交后独立事务写入，失败不影响业务。`/admin/audit` 的「校验全链」会从 `seq=1`
 重算全部哈希，任何删改都会在断裂位置报出 `broken_seq`。
 
 ## 设计令牌

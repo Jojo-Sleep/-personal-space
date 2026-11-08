@@ -1,6 +1,6 @@
 """后台接口：G1 KPI、G2 用户调整/踢下线/重置密码、G3 决策/批量/跳过。
 
-权限：`deps.current_admin` + `permission.assert_admin(cap)`；
+权限：`app.api.api_admin`（无后台身份 → 403 JSON）+ `permission.assert_admin(cap)`；
 `readonly_auditor` 的写操作在这里统一 403（模板同时禁用按钮，双保险）。
 """
 

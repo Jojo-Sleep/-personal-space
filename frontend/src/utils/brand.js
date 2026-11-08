@@ -59,20 +59,5 @@ export const PLACEHOLDER_TEMPLATE = (feature, dependency) =>
     dependency || '对应的外部服务'
   }，当前展示为占位逻辑。`
 
-/**
- * 审核理由码兜底（真值由 `GET /api/review` 的 `reasons` 下发）。
- * ⚠️ 前端只在接口尚未返回时用它渲染禁用态的下拉，不作为业务数据源。
- */
-export const REASON_OPTIONS_FALLBACK = Object.freeze([
-  { value: 'IP.3', label: 'IP.3 · 未经授权使用他人素材' },
-  { value: 'IP.1', label: 'IP.1 · 未经授权转载' },
-  { value: 'IP.2', label: 'IP.2 · 冒用他人作品' },
-  { value: 'ABUSE.1', label: 'ABUSE.1 · 账号滥用' },
-  { value: 'ABUSE.2', label: 'ABUSE.2 · 批量垃圾内容' },
-  { value: 'COMM.1', label: 'COMM.1 · 涉密内容' },
-  { value: 'QUOTA.9', label: 'QUOTA.9 · 配额超限' },
-  { value: 'OPS.2', label: 'OPS.2 · 外链流量异常' },
-])
-
 /** 备忘录标签兜底（真值来自 `/api/notes` 的 `counts_by_tag`）。 */
 export const TAG_CHIPS_FALLBACK = Object.freeze(['全部', '工作', '读书', '生活'])

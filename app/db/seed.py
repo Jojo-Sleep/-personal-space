@@ -18,7 +18,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -142,8 +142,10 @@ def _plain_text(markdown: str) -> str:
 
 
 def _char_count(markdown: str) -> int:
-    """中文按字符数计（去掉空白后统计）。"""
-    return len(re.sub(r"\s+", "", _plain_text(markdown)))
+    """字数口径与服务层完全一致（`notesvc.word_count`），避免 seed 与 PUT 给出两个数。"""
+    from app.services import note as notesvc
+
+    return notesvc.word_count(markdown)
 
 
 def _excerpt(markdown: str, limit: int = 120) -> str:
@@ -229,7 +231,17 @@ class _TreeBuilder:
         self._next_id += 1
         age_days = extra.pop("age_days", self.rng.randint(3, 200))
         created = extra.pop("created_at", self.anchor - timedelta(days=age_days))
-        updated = extra.pop("updated_at", created + timedelta(hours=self.rng.randint(0, 40)))
+        # 注意：两个 rng 调用必须保持「先 age_days 后 gap」的顺序，
+        # 否则整棵树的体积 / 名称都会重排（种子可重复性会被破坏）。
+        explicit_updated = extra.pop("updated_at", None)
+        update_gap = timedelta(hours=self.rng.randint(0, 40))
+        updated = explicit_updated if explicit_updated is not None else created + update_gap
+        if explicit_updated is None:
+            # 生成式文件的 updated_at 一律不晚于「昨天 17:00（本地 09:00）」，
+            # 保证 D1「最近文件」永远由 7 个具名文件占满（PRD §7.3）。
+            floor = self.anchor - timedelta(hours=32)
+            if updated > floor:
+                updated = floor
         self.nodes.append(
             {
                 "id": node_id,
@@ -541,6 +553,7 @@ async def _seed_thumbnails(db: AsyncSession) -> int:
     root = Path(settings.STORAGE_DIR) / "u1"
     root.mkdir(parents=True, exist_ok=True)
     made = 0
+    pending: list[dict[str, Any]] = []
     for node in nodes:
         if node.thumb_key:
             continue
@@ -554,12 +567,33 @@ async def _seed_thumbnails(db: AsyncSession) -> int:
                     Image.new("RGB", (480, 320), (222, 226, 232)).save(root / Path(key).name)
             except Exception:  # noqa: BLE001 - 缩略图失败不影响主流程
                 continue
-            node.storage_key = key
         dst = f"thumbs/node-{node.id}.png"
         width, height = store.make_thumbnail(key, dst, 160)
         if width and height:
-            node.thumb_key = dst
+            pending.append(
+                {
+                    "id": node.id,
+                    "storage_key": key,
+                    "thumb_key": dst,
+                    # 关键：把原来的 updated_at 一起写回。
+                    # `TimestampMixin.updated_at` 带 `onupdate=app_time`，如果这里走 ORM 赋值
+                    # （node.thumb_key = dst）触发 UPDATE，146 个图片节点的 updated_at 会被
+                    # 全部冲成锚点（17:00），D1「最近文件」就被生成式文件挤占了。
+                    "updated_at": node.updated_at,
+                }
+            )
             made += 1
+
+    for item in pending:
+        await db.execute(
+            update(FileNode)
+            .where(FileNode.id == item["id"])
+            .values(
+                storage_key=item["storage_key"],
+                thumb_key=item["thumb_key"],
+                updated_at=item["updated_at"],
+            )
+        )
     await db.flush()
     return made
 

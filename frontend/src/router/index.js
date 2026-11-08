@@ -147,13 +147,9 @@ const routes = [
         path: 'settings',
         name: 'admin-settings',
         component: AdminSettingsView,
-        meta: {
-          requiresAuth: true,
-          requiresAdmin: true,
-          cap: 'settings:view',
-          nav: 'settings',
-          title: '系统设置',
-        },
+        // 故意**不加** cap：非超管直接进 URL 时由页面渲染「无权限」面板
+        // （服务端没有 settings 接口，用 `auth.canSettings` 判定即可，避免白屏或静默跳走）
+        meta: { requiresAuth: true, requiresAdmin: true, nav: 'settings', title: '系统设置' },
       },
     ],
   },

@@ -1,122 +1,96 @@
-"""17 条页面路由可达性 + 关键文案断言（PRD §6 / §7 的验收锚点）。"""
+"""B 类 · 页面路由 = SPA 壳（17 条 × 3 种身份）。
+
+改造后每一条页面路由（含 `/` 与 catch-all）都由 FastAPI 的 `spa_fallback` 返回
+**同一份** `app/static/dist/index.html`，真正的页面渲染发生在浏览器里的 Vue Router。
+
+所以这一层只测「壳」是否稳定：
+- 状态码 200 + `text/html`（**不再是 302 跳转**，未登录也 200，由前端守卫跳登录）；
+- 含挂载点 `id="app"` 与内联首屏 loading(`#boot`)；
+- 引用带 hash 的构建产物 `/static/dist/assets/*.js`；
+- 三份设计系统 CSS 用**绝对路径**引入（Vite 不参与打包，见 §4.3）；
+- `Cache-Control: no-cache`（否则换 hash 后用户拿到旧 HTML 引用旧 JS → 白屏）。
+
+「页面里真的有内容」由 `test_responsive_cdp.py` 的真实浏览器断言负责。
+"""
 
 from __future__ import annotations
 
 import pytest
 
+from conftest import ADMIN_EMAIL, LIN_EMAIL
+
 pytestmark = pytest.mark.asyncio
 
-# (路径, 需要的身份)：身份取 anonymous / lin / admin
-FOREGROUND_ROUTES = (
-    ("/space", "lin"),
-    ("/drive", "lin"),
-    ("/drive/trash", "lin"),
-    ("/notes", "lin"),
-    ("/spaces", "lin"),
-    ("/spaces/1", "lin"),
-)
-ADMIN_ROUTES = (
-    ("/admin", "admin"),
-    ("/admin/users", "admin"),
-    ("/admin/review", "admin"),
-    ("/admin/review/1", "admin"),
-    ("/admin/audit", "admin"),
-    ("/admin/settings", "admin"),
+# 17 条页面路由（16 条命名路径 + 1 条 catch-all），与 PRD §5 的页面清单一一对应
+PAGE_ROUTES = (
+    ("/", "站点根（前端守卫分流）"),
+    ("/login", "登录页"),
+    ("/space", "D1/M1 个人空间"),
+    ("/drive", "D2/M2 云空间"),
+    ("/drive/trash", "D2/M2 回收站"),
+    ("/notes", "D3/M3 备忘录"),
+    ("/spaces", "D4 共享空间列表"),
+    ("/spaces/1", "D4/M4 设计共建"),
+    ("/s/design-a7f3", "公开分享页（提取码）"),
+    ("/admin", "G1 运营总览"),
+    ("/admin/users", "G2 用户与配额"),
+    ("/admin/review", "G3 内容审核"),
+    ("/admin/review/1", "G5 审核处理"),
+    ("/admin/audit", "G4 审计日志"),
+    ("/admin/settings", "系统设置"),
+    ("/tokens", "T1 设计令牌"),
+    ("/no-such-page", "catch-all → NotFoundView"),
 )
 
+IDENTITIES = ("anonymous", "lin", "admin")
 
-@pytest.mark.parametrize("path,who", FOREGROUND_ROUTES)
-async def test_foreground_routes_ok(auth_client, path, who):
-    """前台 6 条自渲染页面在登录后 200。"""
-    http_client = await auth_client("lin@zhiyuan.dev")
+# 三份设计系统 CSS 必须**逐个**命中（少一行整站无样式，但仍然是 200，最难发现）
+REQUIRED_CSS = ("/static/css/tokens.css", "/static/css/app.css", "/static/css/admin.css")
+
+
+async def _client_for(identity: str, client, auth_client):
+    """按身份取客户端（anonymous 复用未登录客户端）。"""
+    if identity == "lin":
+        return await auth_client(LIN_EMAIL)
+    if identity == "admin":
+        return await auth_client(ADMIN_EMAIL)
+    return client
+
+
+@pytest.mark.parametrize("identity", IDENTITIES)
+@pytest.mark.parametrize("path,label", PAGE_ROUTES, ids=[route[0] for route in PAGE_ROUTES])
+async def test_page_route_serves_spa_shell(client, auth_client, identity, path, label):
+    """17 条页面路由 × 3 种身份一律 200 + HTML 空壳（不再有 302）。"""
+    http_client = await _client_for(identity, client, auth_client)
 
     response = await http_client.get(path)
 
-    assert response.status_code == 200, f"{path} 返回 {response.status_code}"
-    assert "Traceback" not in response.text
-
-
-@pytest.mark.parametrize("path,who", ADMIN_ROUTES)
-async def test_admin_routes_ok(auth_client, path, who):
-    """后台 6 条页面在超管身份下 200（含 G4 审计日志）。"""
-    http_client = await auth_client("admin@zhiyuan.dev")
-
-    response = await http_client.get(path)
-
-    assert response.status_code == 200, f"{path} 返回 {response.status_code}"
-    assert "Traceback" not in response.text
-
-
-@pytest.mark.parametrize("path", ("/login", "/tokens"))
-async def test_public_routes_ok(client, path):
-    """免登录页面：/login 与 /tokens。"""
-    response = await client.get(path)
-
-    assert response.status_code == 200
-
-
-@pytest.mark.parametrize("code", ("design-a7f3", "hw-3k9d"))
-async def test_share_pages_are_public(client, code):
-    """/s/{code} 免登录可访问（两道核心链接）。"""
-    response = await client.get(f"/s/{code}")
-
-    assert response.status_code == 200
-    assert "Traceback" not in response.text
-
-
-async def test_space_page_shows_real_counts(auth_client):
-    """D1 统计卡：文件 328 个 / 已用容量 12.4 GB，全部来自真实查询。"""
-    http_client = await auth_client("lin@zhiyuan.dev")
-
-    response = await http_client.get("/space")
-
-    assert response.status_code == 200
-    assert "328" in response.text, "D1 未渲染文件总数 328"
-    assert "12.4 GB" in response.text, "D1 未渲染已用容量 12.4 GB"
-    assert "下午好" in response.text or "早上好" in response.text or "晚上好" in response.text
-
-
-async def test_admin_dashboard_kpis(auth_client):
-    """G1 KPI：文件总数 84,532 / ↑1.1%，活跃用户 ↑4.2% 较上周。"""
-    http_client = await auth_client("admin@zhiyuan.dev")
-
-    response = await http_client.get("/admin")
-
-    assert response.status_code == 200
+    assert response.status_code == 200, f"{label} {path} 返回 {response.status_code}"
+    assert response.headers["content-type"].startswith("text/html")
     body = response.text
-    assert "文件总数" in body
-    assert "↑1.1%" in body
-    assert "↑4.2% 较上周" in body
-    assert "84,532" in body
+
+    assert 'id="app"' in body, f"{path} 不是 SPA 壳：缺少挂载点 #app"
+    assert 'id="boot"' in body, f"{path} 缺少首屏 loading 骨架 #boot"
+    assert "/static/dist/assets/" in body and ".js" in body, f"{path} 未引用带 hash 的入口 JS"
+    for css in REQUIRED_CSS:
+        assert css in body, f"{path} 缺少设计系统样式 {css}"
+    assert "no-cache" in response.headers.get("cache-control", ""), "index.html 必须 no-cache"
+    assert "Traceback" not in body
 
 
-async def test_admin_users_has_quota_rules(auth_client):
-    """G2 底部配额计算规则卡必须存在。"""
-    http_client = await auth_client("admin@zhiyuan.dev")
+@pytest.mark.parametrize("path,label", PAGE_ROUTES, ids=[route[0] for route in PAGE_ROUTES])
+async def test_page_routes_are_identical_shell(client, path, label):
+    """所有页面路由返回**同一份** index.html（证明 fallback 生效、没有残留 SSR 分支）。"""
+    root = await client.get("/space")
+    other = await client.get(path)
 
-    response = await http_client.get("/admin/users")
-
-    assert response.status_code == 200
-    assert "配额计算规则" in response.text
-
-
-async def test_admin_review_has_four_decisions(auth_client):
-    """G3 四个决策按钮文案齐全。"""
-    http_client = await auth_client("admin@zhiyuan.dev")
-
-    response = await http_client.get("/admin/review")
-
-    assert response.status_code == 200
-    body = response.text
-    for label in ("通过并还原", "限制可见范围", "删除并通知", "升级专家复核"):
-        assert label in body, f"G3 缺少决策按钮：{label}"
+    assert root.status_code == other.status_code == 200
+    assert root.text == other.text, f"{path} 的响应体与 /space 不一致，说明还有别的渲染入口"
 
 
-async def test_admin_review_item_position(auth_client):
-    """G5 位置文案：第 1 / 17 条待处理。"""
-    http_client = await auth_client("admin@zhiyuan.dev")
-
-    response = await http_client.get("/admin/review/1")
+async def test_login_page_has_login_brand_in_shell(client):
+    """`/login` 的标题仍是登录页（brand 由 `/api/bootstrap` 提供，壳里先给默认 title）。"""
+    response = await client.get("/login")
 
     assert response.status_code == 200
-    assert "第 1 / 17 条待处理" in response.text
+    assert "<title>知远空间</title>" in response.text, "index.html 的品牌 title 缺失"
