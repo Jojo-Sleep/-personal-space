@@ -1,0 +1,33 @@
+# 构建上下文瘦身：这些都不该进镜像（也不会进 build context，构建更快）
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# 运行时数据（数据库 / 占位文件 / 缩略图 / 导出）
+data/
+
+# 前端依赖与产物：dist 由 Dockerfile 的 stage1 现算，避免本地旧产物混进镜像
+frontend/node_modules/
+app/static/dist/
+
+# 测试与文档
+tests/
+docs/
+*.pdf
+
+# 仓库与工具链噪音
+.git/
+.github/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.log
+.DS_Store
+
+# 本地配置与证书
+.env
+.env.*
+*.pem
+*.key

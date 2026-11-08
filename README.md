@@ -4,21 +4,55 @@
 
 - **前端**：Vite + Vue 3 + Vue Router + Pinia（单页应用，源码在 `frontend/`）
 - **后端**：FastAPI，纯 JSON API + 静态托管（不再渲染任何 HTML）
-- **零外部服务**：不需要 Docker / PostgreSQL / Redis / S3 / Celery，`data/app.db`（SQLite）一把梭
+- **零外部服务**：不需要 PostgreSQL / Redis / S3 / Celery，`data/app.db`（SQLite）一把梭
 
-## 一条命令启动（生产口径）
+## 三种启动方式
+
+| 方式 | 适用 | 命令 |
+|---|---|---|
+| **Docker（推荐部署）** | 交付/演示/换机器，一条命令、环境隔离 | `docker compose up -d --build` |
+| **本地源码（生产口径）** | 本机直接跑，产物落 `app/static/dist` | `cd frontend && npm ci && npm run build && cd ..` 然后 `uvicorn app.main:app --port 8000` |
+| **本地开发** | 改前端代码即时生效 | 终端 1 `cd frontend && npm run watch`；终端 2 `uvicorn app.main:app --reload --port 8000` |
+
+三种方式打开的都是 <http://127.0.0.1:8000/> —— 后端把 `app/static/dist/index.html` 交给浏览器，
+前端路由接管全部页面。
+
+> 首次跑必须构建前端，否则页面路径会返回 **503 `APP_NOT_BUILT`**（提示"前端产物缺失"），
+> 这是故意的：比"白屏 + 控制台一堆 404"好排查得多。Docker 方式下这一步在镜像构建里自动完成。
+
+## Docker 部署
 
 ```powershell
-cd frontend; npm ci; npm run build; cd ..
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --port 8000
+docker compose up -d --build      # 构建并后台启动
+docker compose ps                 # 等 STATUS 变成 healthy（约 20–30 秒）
+docker compose logs -f app        # 看首启日志（建表 + seed 摘要）
 ```
 
-打开 <http://127.0.0.1:8000/> —— 后端把 `app/static/dist/index.html` 交给浏览器，前端路由接管全部页面。
+**镜像分两阶段**：`node:22-alpine` 里 `npm ci && npm run build` 产出 `dist`，
+再拷进 `python:3.12-slim` 运行时 —— 最终镜像**不含 Node / node_modules / tests / docs**，
+以非 root（uid 10001）运行，内置 `HEALTHCHECK`（标准库 urllib 探 `/healthz`，不需要 curl）。
 
-> 首次跑必须 `npm run build`，否则页面路径会返回 **503 `APP_NOT_BUILT`**（提示"前端产物缺失"），
-> 这是故意的：比"白屏 + 控制台一堆 404"好排查得多。
+**数据持久化**：`zhispace_app-data` 命名卷挂在容器的 `/app/data`（SQLite + 占位文件 + 缩略图 + 导出）。
+之所以用命名卷而不是 bind mount：Windows/macOS 上把宿主机目录挂进容器跑 SQLite，
+WAL 会踩到权限与文件锁（`database is locked` / `unable to open database file`）。
 
-### 开发模式（单一来源 8000，推荐）
+| 操作 | 命令 | 说明 |
+|---|---|---|
+| 看数据卷位置 | `docker volume inspect zhispace_app-data` | `Mountpoint` 就是宿主机路径 |
+| **重置演示数据** | `docker compose down -v && docker compose up -d` | `-v` 删卷；卷删掉后首启会重新建表 + seed |
+| 改会话密钥（**生产必须**） | 改 `docker-compose.yml` 的 `PS_SECRET_KEY` 后 `docker compose up -d` | 改完所有旧会话失效，用户需重新登录 |
+| 只重启不丢数据 | `docker compose restart` | 数据在卷里，重启/`down`+`up` 都不丢 |
+| 换端口 | 改 `ports` 左边，如 `"8080:8000"` | 容器内始终 8000 |
+
+**健康检查的含义**：`HEALTHCHECK` 每 30 秒 `GET /healthz`，返回 `{"ok":true,"db":true,"seed":"v2"}`
+才算健康；`start-period` 20 秒是留给首次建表 + 注入种子（约 36 用户 / 380 文件节点 / 1,284 条审计链）的。
+`docker compose ps` 里 `unhealthy` 通常意味着卷没有写权限或代码启动失败，看 `logs` 第一条 traceback。
+
+> **构建缓存提示**：依赖分两层装（先 `COPY pyproject.toml` 装 Python 依赖、先 `COPY package*.json` 装 npm 依赖），
+> 只改业务代码时不会重装依赖；`.dockerignore` 排除了 `app/static/dist/`，
+> 所以镜像里的前端产物**永远来自 stage 1 的现算结果**，不会把本地旧 dist 混进去。
+
+## 本地开发（单一来源 8000，推荐）
 
 ```powershell
 # 终端 1：持续构建（改前端代码自动落 dist）
@@ -29,7 +63,7 @@ cd frontend; npm run watch
 ```
 
 刷新 <http://127.0.0.1:8000/> 即可看到最新前端。
-**为什么不再需要 5173**：`npm run watch` 的产物直接落在 `app/static/dist/`，`Origin === Host` 天然成立，
+**为什么不需要 5173**：`npm run watch` 的产物直接落在 `app/static/dist/`，`Origin === Host` 天然成立，
 同源校验（`security.same_origin`）没有代理转发的不确定性；也不存在"改了前端但后端没重启"的错配。
 
 > 仍保留 `npm run dev`（5173 + 代理到 8000）作为可选便利，但 `server.proxy` 里
@@ -38,6 +72,7 @@ cd frontend; npm run watch
 
 > 注意：本机 `python -m pip` 无网络，**不要用 pip**。需要装包时用
 > `uv pip install --python .venv/Scripts/python.exe <pkg>`。
+> Docker 构建不受此限制（镜像内 `pip install` 走的是构建网络的 PyPI）。
 
 ## 演示账号
 

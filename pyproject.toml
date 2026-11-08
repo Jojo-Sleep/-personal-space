@@ -7,7 +7,7 @@ requires-python = ">=3.12"
 dependencies = [
   "fastapi>=0.162,<0.163",
   "uvicorn>=0.54",
-  "sqlalchemy>=2.1,<2.2",
+  "sqlalchemy[asyncio]>=2.1,<2.2",   # [asyncio] 拉 greenlet：AsyncSession 必需
   "aiosqlite>=0.22",
   "pydantic-settings>=2.16",
   "python-multipart",

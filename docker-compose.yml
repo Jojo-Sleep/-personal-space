@@ -1,0 +1,40 @@
+# 一条命令跑起来：docker compose up -d --build
+#
+# 数据持久化用**命名卷**而不是 bind mount：
+#   Windows/macOS 上把宿主机目录挂进容器跑 SQLite，WAL 文件会踩到权限与文件锁问题
+#   （表现为 database is locked / unable to open database file）。
+# 独立 project 名（默认会取目录名 personal-space）。
+# 本机 `D://project//vs//web_test//personal-space` 下的 postgres/redis/rustfs/onlyoffice
+# 容器**恰好同名**，不隔离的话 `docker compose down --remove-orphans` 会把它们一起删掉。
+name: zhispace
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: personal-space:latest
+    container_name: personal-space
+    ports:
+      - "8000:8000"
+    volumes:
+      # /app/data = SQLite + 占位文件 + 缩略图 + 导出；删卷即重置（docker compose down -v）
+      - app-data:/app/data
+    environment:
+      TZ: Asia/Shanghai
+      # ⚠️ 生产必须改：会话 Cookie 的签名密钥。改完所有旧会话失效（用户需重新登录）。
+      PS_SECRET_KEY: "change-me-in-production"
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2).status==200 else 1)"
+      interval: 30s
+      timeout: 3s
+      start_period: 20s
+      retries: 3
+
+volumes:
+  app-data:
