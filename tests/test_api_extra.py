@@ -163,6 +163,125 @@ async def test_download_returns_attachment(auth_client, dbsession):
     assert response.content
 
 
+async def test_raw_serves_inline_bytes_for_preview(auth_client, dbsession):
+    """`/raw`：内联（inline）而不是附件，图片给 PNG——`<img>`/`<video>` 只认这个。
+
+    预览窗口用它放大图片、播放视频；如果响应头是 `attachment`，浏览器会直接
+    拒绝渲染，用户看到的是破图。
+    """
+    http_client = await auth_client(LIN_EMAIL)
+
+    image_id = await _node_id(dbsession, "首页_深色模式.png")
+    image = await http_client.get(f"/api/files/{image_id}/raw")
+    assert image.status_code == 200
+    assert "inline" in image.headers["content-disposition"]
+    assert image.headers["content-type"].startswith("image/")
+    assert image.content.startswith(b"\x89PNG")
+
+    # 文本文件也能内联取字节（前端不当文本接口用，但语义上不该 404）
+    text_id = await _node_id(dbsession, "周会纪要.md")
+    text = await http_client.get(f"/api/files/{text_id}/raw")
+    assert text.status_code == 200
+    assert "inline" in text.headers["content-disposition"]
+    assert text.content
+
+
+async def test_raw_degrades_for_metadata_only_media(auth_client, dbsession):
+    """只有元数据的视频（占位字节）不能返回 500，退成占位文本即可。"""
+    http_client = await auth_client(LIN_EMAIL)
+    video_id = await _node_id(dbsession, "演示录屏.mp4")
+
+    response = await http_client.get(f"/api/files/{video_id}/raw")
+
+    # 种子里这 8 个文件是真的落了占位字节的，所以一定能拿到 200 + 任意内容
+    assert response.status_code == 200
+    assert "inline" in response.headers["content-disposition"]
+    assert response.content
+
+
+async def test_raw_denies_other_users_and_folders(auth_client, dbsession):
+    """越权 404（不泄露存在性），文件夹 422。"""
+    other = await auth_client("chen.shu@team.dev")
+    image_id = await _node_id(dbsession, "首页_深色模式.png")
+    assert (await other.get(f"/api/files/{image_id}/raw")).status_code == 404
+
+    http_client = await auth_client(LIN_EMAIL)
+    folder_id = await _node_id(dbsession, "备份", is_dir=True)
+    assert (await http_client.get(f"/api/files/{folder_id}/raw")).status_code == 422
+
+
+async def test_copy_file_creates_duplicate(auth_client, dbsession):
+    """复制文件：同目录生成 `名称(1).ext`，体积与配额同步增加。"""
+    http_client = await auth_client(LIN_EMAIL)
+    node_id = await _node_id(dbsession, "周会纪要.md")
+    before = data_of(await http_client.get("/api/files"))["quota"]
+
+    data = data_of(await http_client.post(f"/api/files/{node_id}/copy", json={"parent_id": None}))
+
+    assert data["node_id"] != node_id
+    assert data["name"] == "周会纪要(1).md", f"同目录粘贴应自动去重，实际 {data['name']}"
+    assert data["size"] > 0
+    # 配额按声明体积记账：used 增量 == 副本体积
+    assert data["quota"]["used"] == before["used"] + data["size"]
+
+    # 副本能打开，且内容与源一致（真实字节被复制，不是空壳）
+    source = data_of(await http_client.get(f"/api/files/{node_id}/content"))
+    copied = data_of(await http_client.get(f"/api/files/{data['node_id']}/content"))
+    assert copied["editable"] is True
+    assert copied["text"] == source["text"]
+
+
+async def test_copy_folder_recursively_and_denies_self_subtree(auth_client):
+    """复制文件夹会连子节点一起复制；复制进自己的子目录被 422 拒绝。"""
+    http_client = await auth_client(LIN_EMAIL)
+
+    parent = data_of(
+        await http_client.post(
+            "/api/folders", json={"owner_type": "user", "parent_id": None, "name": "qa-copy-src"}
+        )
+    )
+    await http_client.post(
+        "/api/files/doc",
+        json={
+            "owner_type": "user",
+            "parent_id": parent["node_id"],
+            "kind": "text",
+            "name": "qa-inside.txt",
+        },
+    )
+
+    copied = data_of(
+        await http_client.post(f"/api/files/{parent['node_id']}/copy", json={"parent_id": None})
+    )
+    assert copied["name"] == "qa-copy-src(1)"
+
+    listing = data_of(
+        await http_client.get("/api/files", params={"folder": copied["node_id"]})
+    )
+    assert [item["name"] for item in listing["items"]] == ["qa-inside.txt"]
+
+    rejected = await http_client.post(
+        f"/api/files/{parent['node_id']}/copy", json={"parent_id": parent["node_id"]}
+    )
+    assert rejected.status_code == 422
+
+
+async def test_copy_requires_visible_source_and_writable_target(auth_client, dbsession):
+    """源节点要可见（他人私有 → 404），目标目录要可写。"""
+    other = await auth_client("chen.shu@team.dev")
+    node_id = await _node_id(dbsession, "周会纪要.md")
+    assert (
+        await other.post(f"/api/files/{node_id}/copy", json={"parent_id": None})
+    ).status_code == 404
+
+    http_client = await auth_client(LIN_EMAIL)
+    file_id = await _node_id(dbsession, "周会纪要.md")
+    bad_target = await http_client.post(
+        f"/api/files/{file_id}/copy", json={"parent_id": file_id}
+    )
+    assert bad_target.status_code == 422, "把文件当目标目录必须 422"
+
+
 async def test_empty_trash_frees_quota(auth_client):
     """清空回收站：freed_bytes 等于回收站体积，occupied 同步下降。"""
     http_client = await auth_client(LIN_EMAIL)
@@ -278,14 +397,180 @@ async def test_create_space_makes_creator_owner(auth_client):
     assert "文件属于空间本身" in detail["ownership_note"]
 
 
-async def test_invite_returns_placeholder_url(auth_client):
-    """邀请成员是占位实现：返回可复制的邀请链接 + 演示说明。"""
+async def test_create_invite_link_and_join(auth_client):
+    """邀请链接：Owner 生成 → 非成员落地页可加入 → 接受后立刻能进空间。"""
     owner = await auth_client(LIN_EMAIL)
 
-    data = data_of(await owner.post("/api/spaces/1/invite"))
+    created = data_of(
+        await owner.post(
+            "/api/spaces/1/invites", json={"role": "viewer", "expires_in_days": 7}
+        )
+    )
+    invite = created["invite"]
+    code = invite["code"]
+    assert invite["role_label"] == "只读"
+    assert invite["status"] == "active"
+    assert invite["url"] == f"/join/{code}"
 
-    assert "/join/1-" in data["invite_url"]
-    assert "演示版说明" in data["message"]
+    guest = await auth_client(ADMIN_EMAIL)
+
+    # 接受前：受限视图，且**不返回**人数 / 所有者 / 配额（防泄露）
+    restricted = data_of(await guest.get("/api/spaces/1"))
+    assert restricted["restricted"] is True
+    assert "card" not in restricted
+    assert restricted["members"] == []
+
+    preview = data_of(await guest.get(f"/api/join/{code}"))
+    assert preview["can_join"] is True
+    assert preview["already_member"] is False
+    assert preview["space"]["name"] == "设计共建"
+    assert "members" not in preview["space"]
+
+    joined = data_of(await guest.post(f"/api/join/{code}"))
+    assert joined["joined"] is True
+    assert joined["role"] == "viewer"
+
+    detail = data_of(await guest.get("/api/spaces/1"))
+    assert detail["restricted"] is False
+    assert "齐活林" in [row["display_name"] for row in detail["members"]]
+
+
+async def test_invite_role_ceiling_and_use_limit(auth_client):
+    """邀请的三条硬约束：editor 无权建链接、owner 角色不可邀、次数用尽后拒绝。"""
+    # 陈舒在「设计共建」是 editor（掩码 159 不含 MANAGE_MEMBERS）→ 直接 403
+    editor = await auth_client("chen.shu@team.dev")
+    denied = await editor.post("/api/spaces/1/invites", json={"role": "viewer"})
+    assert denied.status_code == 403
+
+    # Owner 也不能通过邀请授予 owner（只有"转让所有权"能给）
+    owner = await auth_client(LIN_EMAIL)
+    bad_role = await owner.post("/api/spaces/1/invites", json={"role": "owner"})
+    assert bad_role.status_code == 422
+
+    # 空间 4 的 admin（周野）可以邀出 admin，但不能邀出 owner
+    space_admin = await auth_client("zhou.ye@team.dev")
+    ok = await space_admin.post("/api/spaces/4/invites", json={"role": "admin"})
+    assert ok.status_code == 200
+
+    created = data_of(
+        await owner.post("/api/spaces/1/invites", json={"role": "viewer", "max_uses": 1})
+    )
+    code = created["invite"]["code"]
+
+    first = await auth_client(ADMIN_EMAIL)
+    assert (await first.post(f"/api/join/{code}")).status_code == 200
+
+    second = await auth_client("ops@zhiyuan.dev")
+    exhausted = await second.post(f"/api/join/{code}")
+    assert exhausted.status_code == 422
+    assert "使用上限" in exhausted.json()["message"]
+
+    # 已是成员：幂等，不报错也不消耗次数
+    member = await auth_client("chen.shu@team.dev")
+    again = data_of(await member.post(f"/api/join/{code}"))
+    assert again["joined"] is False
+
+
+async def test_invite_expired_is_rejected(auth_client, dbsession):
+    """过期的邀请：落地页 `can_join=false`，接受时 422 且原因是过期。"""
+    from datetime import timedelta
+
+    from sqlalchemy import update
+
+    from app.db.base import app_time
+    from app.models.space import SpaceInvite
+
+    owner = await auth_client(LIN_EMAIL)
+    created = data_of(await owner.post("/api/spaces/1/invites", json={"role": "viewer"}))
+    code = created["invite"]["code"]
+
+    await dbsession.execute(
+        update(SpaceInvite)
+        .where(SpaceInvite.code == code)
+        .values(expires_at=app_time() - timedelta(days=1))
+    )
+    await dbsession.commit()
+
+    guest = await auth_client(ADMIN_EMAIL)
+    preview = data_of(await guest.get(f"/api/join/{code}"))
+    assert preview["can_join"] is False
+    assert preview["state"] == "expired"
+
+    rejected = await guest.post(f"/api/join/{code}")
+    assert rejected.status_code == 422
+    assert "已过期" in rejected.json()["message"]
+
+
+async def test_space_list_only_returns_my_spaces(auth_client):
+    """空间列表按成员关系过滤：不同账号看到的集合不同。"""
+    lin = await auth_client(LIN_EMAIL)
+    assert [
+        card["space"]["name"] for card in data_of(await lin.get("/api/spaces"))["cards"]
+    ] == ["设计共建", "2026 校招"]
+
+    chen = await auth_client("chen.shu@team.dev")
+    assert [
+        card["space"]["name"] for card in data_of(await chen.get("/api/spaces"))["cards"]
+    ] == ["设计共建", "作业投递箱", "读书会"]
+
+    # 非成员直达别人的空间 → 受限视图（200，不是 403/404）
+    outsider = await auth_client("ops@zhiyuan.dev")
+    assert data_of(await outsider.get("/api/spaces/3"))["restricted"] is True
+
+
+async def test_profile_update_whitelist(auth_client):
+    """个人资料：显示名 / 头像色 / 主题可改，非法头像色与超长显示名被拒。"""
+    user = await auth_client(LIN_EMAIL)
+
+    me = data_of(await user.get("/api/me"))
+    assert me["user"]["username"] == "lin"
+    assert me["user"]["editable"]["email"] is False
+    assert len(me["avatar_colors"]) == 8
+
+    updated = data_of(
+        await user.patch(
+            "/api/me",
+            json={"display_name": "林知远·改", "avatar_color": "#3d8a5a", "theme": "dark"},
+        )
+    )
+    assert updated["user"]["display_name"] == "林知远·改"
+    assert updated["user"]["avatar_color"] == "#3D8A5A"
+    assert updated["user"]["theme"] == "dark"
+
+    bad_color = await user.patch("/api/me", json={"avatar_color": "#123456"})
+    assert bad_color.status_code == 422
+    too_long = await user.patch("/api/me", json={"display_name": "x" * 33})
+    assert too_long.status_code == 422
+
+
+async def test_file_preview_text_and_unsupported(auth_client, dbsession):
+    """文本预览：只回纯文本（前 64KB）；图片返回 unsupported，由前端用缩略图。"""
+    user = await auth_client(LIN_EMAIL)
+
+    result = await dbsession.execute(
+        select(FileNode.id, FileNode.mime)
+        .where(
+            FileNode.owner_type == "user",
+            FileNode.owner_id == LIN_ID,
+            FileNode.is_dir.is_(False),
+        )
+        .limit(200)
+    )
+    rows = result.all()
+    text_id = next((row.id for row in rows if (row.mime or "").startswith("text/")), None)
+    image_id = next((row.id for row in rows if (row.mime or "").startswith("image/")), None)
+    if text_id is None:
+        pytest.skip("种子数据里没有文本类文件")
+
+    preview = data_of(await user.get(f"/api/files/{text_id}/preview"))
+    assert preview["kind"] == "text"
+    assert "演示文件" in preview["text"]
+    assert preview["truncated"] is False
+
+    if image_id is not None:
+        image = data_of(await user.get(f"/api/files/{image_id}/preview"))
+        assert image["kind"] == "unsupported"
+        assert image["text"] == ""
 
 
 async def test_admin_stats_api(auth_client):

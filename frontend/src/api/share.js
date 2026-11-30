@@ -43,5 +43,3 @@ export function deliverUpload(code, file, onProgress) {
 export function downloadUrl(code, nodeId) {
   return `/api/share/${encodeURIComponent(code)}/download/${nodeId}`
 }
-
-export default { shareState, verifyCode, deliverUpload, downloadUrl }

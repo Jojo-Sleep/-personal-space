@@ -1,9 +1,10 @@
-"""应用装配：lifespan（建目录 / 建表 / 幂等 seed）、静态挂载、异常处理器、SPA fallback。
+"""应用装配：lifespan（建目录 / 建表 / 幂等 seed）、异常处理器、路由挂载。
 
-B7 之后后端不再渲染任何 HTML：
-- 页面一律由 `frontend/` 的 Vue SPA 渲染，`GET /{full_path:path}` 兜底返回 `dist/index.html`；
-- `/api/*` 与静态资源缺失一律返回 JSON / 404，**不会**把 traceback 或 HTML 错误页吐给浏览器；
-- 仍然直连后端的只有三条显式路由（缩略图 / 审计 CSV / favicon，见 `app/web/media.py`）。
+**纯 API 服务**：本进程不托管任何前端资源，也不渲染任何 HTML。
+- 页面由 `frontend/` 的 Vue SPA 独立构建、独立部署（开发期 Vite :5173，生产期静态服务器）；
+- 后端只提供 `/api/*` JSON 与两个二进制端点（缩略图 `/thumb/{id}`、审计 CSV
+  `/admin/audit/export.csv`，见 `app/web/media.py`）；
+- 未知路径一律 404 JSON，**不会**把 traceback 或 HTML 错误页吐给客户端。
 """
 
 from __future__ import annotations
@@ -15,14 +16,14 @@ from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import JSONResponse
+from sqlalchemy import func, select
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app import __version__
 from app.api import ApiForbidden, ApiUnauthorized, json_err
 from app.api import router as api_router
-from app.config import BASE_DIR, settings
+from app.config import settings
 from app.db.base import Base
 from app.db.session import SessionLocal, engine, ping
 from app.errors import AppError
@@ -32,18 +33,8 @@ from app.web import router as web_router
 
 logger = logging.getLogger("zhispace")
 
-REDIRECT_CODES = {301, 302, 303, 307, 308}
-
-# Vite 构建产物目录与入口
-DIST_DIR = BASE_DIR / "app" / "static" / "dist"
-INDEX_FILE = DIST_DIR / "index.html"
-
-# 带扩展名的路径视为静态资源：不返回 index.html，直接 404
-ASSET_EXT = re.compile(r"\.[a-zA-Z0-9]{1,8}$")
-
-# 不由 fallback 接管的路径前缀（显式路由已注册在前，这里是双保险）
-RESERVED_PREFIXES = {"api", "static", "thumb"}
-
+# 首启引导出来的超级管理员的展示名（审计与用户列表里都会看到这个值）
+BOOTSTRAP_ADMIN_DISPLAY_NAME = "系统管理员"
 
 def _ensure_dirs() -> None:
     """启动前确保 data 目录族存在。"""
@@ -62,31 +53,188 @@ async def _seed_data() -> str:
     return report.summary()
 
 
+def _report_seed_disabled() -> None:
+    """跳过演示种子时的启动日志（生产空库场景）。
+
+    两个提醒：
+    1. 明确告知"当前为空库"，避免运维把"没有账号"误判成种子注入失败；
+    2. `DEMO_MODE=true` + 空库是矛盾组合 —— 页面时钟冻结在演示锚点
+       （2026-10-18 17:00），而库里没有任何账号/文件，页面会出现
+       "冻结时间 + 空列表"的怪异组合，生产应同时设 `PS_DEMO_MODE=false`。
+    """
+    message = "[共享空间] 已跳过演示种子（PS_SEED_DEMO_DATA=false），当前为空库"
+    logger.info("已跳过演示种子（SEED_DEMO_DATA=false）")
+    print(message, flush=True)
+
+    if settings.DEMO_MODE:
+        warning = (
+            "[共享空间] WARNING: PS_SEED_DEMO_DATA=false 但 PS_DEMO_MODE=true —— "
+            "空库叠着冻结的演示时钟，生产环境请同时设置 PS_DEMO_MODE=false"
+        )
+        logger.warning(
+            "SEED_DEMO_DATA=false 但 DEMO_MODE=true：空库 + 冻结时钟是矛盾组合，请显式设置 PS_DEMO_MODE"
+        )
+        print(warning, flush=True)
+
+
+def _bootstrap_username(email: str) -> str:
+    """从邮箱前缀派生合法的 `User.username`。
+
+    `User.username` 有 unique 约束且只接受 `[A-Za-z0-9_]`、3–32 位
+    （见 `adminsvc.USERNAME_PATTERN`），而运维只会填邮箱：
+    `ops@example.com` → `ops`，`zhang.san@example.com` → `zhangsan`。
+    清洗后不足 3 位时补 `admin`，保证一定合法。
+    """
+    prefix = (email or "").split("@", 1)[0]
+    cleaned = re.sub(r"[^A-Za-z0-9_]", "", prefix)[:32]
+    if len(cleaned) < 3:
+        cleaned = f"{cleaned}admin"[:32]
+    return cleaned
+
+
+def _bootstrap_problem(reason: str) -> None:
+    """引导失败时的日志：ERROR + stdout（**不抛异常、不阻断启动**）。
+
+    服务本身还能起来（只建表、只提供 API），但没有任何后台管理员 ——
+    运维必须看到这条日志才知道「为什么后台登不进去」，所以不能静默。
+    """
+    logger.error("首启管理员未创建：%s", reason)
+    print(
+        f"[共享空间] ERROR: 首启管理员未创建 —— {reason}"
+        "（服务继续启动，但没有任何后台管理员）",
+        flush=True,
+    )
+
+
+async def _bootstrap_admin() -> None:
+    """按环境变量创建「首启超级管理员」（幂等：`admin_user` 非空即跳过）。
+
+    这是 `PS_SEED_DEMO_DATA=false` 的空库唯一的进入方式：建号接口
+    `POST /api/admin/users` 需要已登录的管理员，而空库里一个都没有。
+
+    状态机（任何一条都不会被静默吞掉）：
+    - `admin_user` 表非空 → 跳过（`debug` 级，演示站/已引导过的库都走这条）；
+    - 表为空 + 两个变量都空 → 跳过（默认路径，**不打 ERROR**）；
+    - 表为空 + 只配了一个 / 密码不足 8 位 → ERROR 日志，**不阻断启动**；
+    - 表为空 + 两者都配 → 建 `User` + `QuotaUsage` + `AdminUser(role=superadmin)`，
+      并写一条 `actor_name="SYSTEM"` 的审计（`auditsvc.append` 维护哈希链，
+      不破坏 `POST /admin/audit/verify`）。
+
+    复用 `adminsvc.create_user(commit=False)` 而不是直写 ORM：邮箱格式、密码长度、
+    用户名格式都由服务层统一校验（避免 bootstrap 与建号接口两套规则漂移），
+    账本行也顺带建好；它内部的唯一性检查在空库上是白跑两次 SELECT，可以接受。
+    三行写入放在**同一个事务**里，失败则整体回滚，不会留下「有账号没后台身份」的半成品。
+    """
+    from app.db.base import app_time
+    from app.models.admin import ADMIN_SUPER, AdminUser
+    from app.services import admin as adminsvc
+    from app.services import audit as auditsvc
+
+    email = (settings.BOOTSTRAP_ADMIN_EMAIL or "").strip()
+    password = settings.BOOTSTRAP_ADMIN_PASSWORD or ""
+
+    async with SessionLocal() as session:
+        existing = await session.execute(select(func.count()).select_from(AdminUser))
+        if int(existing.scalar_one() or 0) > 0:
+            logger.debug("admin_user 非空，跳过首启管理员引导")
+            return
+        if not email and not password:
+            logger.debug("未配置 PS_BOOTSTRAP_ADMIN_*，跳过首启管理员引导（默认）")
+            return
+        if not email or not password:
+            _bootstrap_problem(
+                "PS_BOOTSTRAP_ADMIN_EMAIL 与 PS_BOOTSTRAP_ADMIN_PASSWORD 必须同时设置"
+            )
+            return
+        if len(password) < adminsvc.PASSWORD_MIN_LENGTH:
+            _bootstrap_problem(
+                f"PS_BOOTSTRAP_ADMIN_PASSWORD 至少 {adminsvc.PASSWORD_MIN_LENGTH} 位"
+            )
+            return
+
+        try:
+            row = await adminsvc.create_user(
+                session,
+                username=_bootstrap_username(email),
+                email=email,
+                display_name=BOOTSTRAP_ADMIN_DISPLAY_NAME,
+                password=password,
+                commit=False,
+            )
+        except AppError as exc:
+            _bootstrap_problem(f"创建账号失败：{exc.message}")
+            return
+
+        session.add(
+            AdminUser(user_id=row.user.id, role=ADMIN_SUPER, created_at=app_time())
+        )
+        await auditsvc.append(
+            session,
+            actor_id=None,
+            actor_name="SYSTEM",
+            actor_role="system",
+            action=auditsvc.ACT_ADMIN_BOOTSTRAPPED,
+            target_type="user",
+            target_id=row.user.id,
+            target_label=row.user.display_name,
+            after={
+                "email": email,
+                "role": ADMIN_SUPER,
+                "source": "PS_BOOTSTRAP_ADMIN_EMAIL",
+            },
+        )
+        await session.commit()
+
+    logger.warning("已按 PS_BOOTSTRAP_ADMIN_* 创建初始超级管理员 %s", email)
+    print(
+        f"[共享空间] 已按环境变量创建初始超级管理员 {email}（admin_user 表原为空）。"
+        "请立即登录后台修改密码，并从部署环境中移除 PS_BOOTSTRAP_ADMIN_PASSWORD。",
+        flush=True,
+    )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """应用生命周期：目录 → 建表 → 种子 → 打印摘要。"""
+    """应用生命周期：目录 → 建表 → （可选）种子 → （可选）首启管理员 → 打印摘要。
+
+    种子注入由 `settings.SEED_DEMO_DATA` 控制（生产 `/` 关掉）。**无论开关取值，
+    `_ensure_dirs()` 与 `create_all` 都必须执行** —— 空库启动时正是靠这里建表建目录，
+    否则关闭种子后连表都不存在，第一个账号也建不出来。
+
+    首启管理员由 `PS_BOOTSTRAP_ADMIN_EMAIL` / `PS_BOOTSTRAP_ADMIN_PASSWORD` 控制，
+    只在 `admin_user` 表为空时生效（见 `_bootstrap_admin`），失败不阻断启动。
+    """
     _ensure_dirs()
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
-    try:
-        summary = await _seed_data()
-        logger.info("seed %s", summary)
-        print(f"[知远空间] {summary}", flush=True)
-    except Exception as exc:  # noqa: BLE001 - 启动期问题要显式暴露
-        logger.exception("种子注入失败")
-        print(f"[知远空间] 种子注入失败：{exc}", flush=True)
-        raise
+    if settings.SEED_DEMO_DATA:
+        try:
+            summary = await _seed_data()
+            logger.info("seed %s", summary)
+            print(f"[共享空间] {summary}", flush=True)
+        except Exception as exc:  # noqa: BLE001 - 启动期问题要显式暴露
+            logger.exception("种子注入失败")
+            print(f"[共享空间] 种子注入失败：{exc}", flush=True)
+            raise
+    else:
+        # 缩略图补齐也属于种子链（它扫的是种子注入的图片节点），一并跳过。
+        _report_seed_disabled()
+
+    # 放在种子之后：演示站的种子已经建好 3 个后台身份，bootstrap 会自然跳过；
+    # 只有「关种子 + 空库」时才轮到它出手。
+    await _bootstrap_admin()
 
     print(
-        f"[知远空间] 就绪 · v{__version__} · http://127.0.0.1:8000 · 演示时钟 {settings.DEMO_NOW}",
+        f"[共享空间] API 就绪 · v{__version__} · 演示时钟 {settings.DEMO_NOW} · 监听端口以启动命令为准",
         flush=True,
     )
-    if not INDEX_FILE.exists():
-        print(
-            "[知远空间] 警告：前端产物缺失，请先执行 cd frontend && npm ci && npm run build",
-            flush=True,
-        )
+    print(
+        "[共享空间] 本端口只提供 /api/* 与 /healthz，**没有页面**。"
+        "界面请打开前端：开发 npm run dev → http://127.0.0.1:5173 · "
+        "预览 npm run preview → http://localhost:4173",
+        flush=True,
+    )
     yield
     await engine.dispose()
 
@@ -96,9 +244,6 @@ def register_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(StarletteHTTPException)
     async def http_exception_handler(request: Request, exc: StarletteHTTPException):
-        location = (exc.headers or {}).get("Location")
-        if exc.status_code in REDIRECT_CODES and location:
-            return RedirectResponse(url=location, status_code=exc.status_code)
         return JSONResponse(
             status_code=exc.status_code,
             content={
@@ -147,7 +292,7 @@ def register_error_handlers(app: FastAPI) -> None:
 
 
 def create_app() -> FastAPI:
-    """应用工厂：装配中间件、路由、静态资源、SPA fallback 与异常处理。"""
+    """应用工厂：装配中间件、路由与异常处理（无任何静态资源托管）。"""
     application = FastAPI(
         title=settings.APP_NAME,
         version=__version__,
@@ -155,10 +300,6 @@ def create_app() -> FastAPI:
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
-    )
-
-    application.mount(
-        "/static", StaticFiles(directory=str(BASE_DIR / "app" / "static")), name="static"
     )
 
     @application.middleware("http")
@@ -187,52 +328,52 @@ def create_app() -> FastAPI:
     application.include_router(web_router)
     application.include_router(api_router)
 
+    @application.get("/", tags=["ops"], include_in_schema=False)
+    async def api_root() -> dict[str, Any]:
+        """根路径不是页面：返回一段 JSON 指路。
+
+        分离之后 `/` 最容易让人误判成"白屏故障"（浏览器打开 8000 得到 404）。
+        这里给一条**纯 JSON**说明，既不托管任何 HTML，也不会被误认为 SPA fallback。
+        """
+        return {
+            "code": "API_ONLY",
+            "data": {
+                "service": settings.APP_NAME,
+                "version": __version__,
+                "health": "/healthz",
+                "api": "/api/*",
+                "frontend": {
+                    "dev": "http://127.0.0.1:5173",
+                    "preview": "http://localhost:4173",
+                },
+            },
+            "message": "这是纯 API 服务，页面由 frontend/ 构建后单独托管；本端口没有 HTML",
+        }
+
     @application.get("/healthz", tags=["ops"])
     async def healthz() -> dict[str, Any]:
-        """健康检查：进程 + 数据库 + 种子版本。"""
+        """健康检查：进程 + 数据库 + 种子状态。
+
+        `seed` 的三种取值：
+        - `"disabled"`：`PS_SEED_DEMO_DATA=false`，本实例按设计**不注入**演示数据
+          （生产常态，空库不代表故障，所以不能报成 `""` 或版本号）；
+        - `"v2"` 等版本号：演示种子已注入/已就绪；
+        - `""`：数据库不通，无法判断。
+        """
         from app.db import seed as seed_module
 
         db_ok = await ping()
-        seed_version = seed_module.SEED_VERSION if db_ok else ""
+        if not settings.SEED_DEMO_DATA:
+            seed_version = "disabled"
+        elif db_ok:
+            seed_version = seed_module.SEED_VERSION
+        else:
+            seed_version = ""
         return {"ok": True, "db": db_ok, "seed": seed_version, "version": __version__}
-
-    @application.get("/{full_path:path}", include_in_schema=False)
-    async def spa_fallback(full_path: str):
-        """SPA fallback：把页面路径交给 `dist/index.html`，由 Vue Router 决定渲染哪个页面。
-
-        三条显式路由（`/thumb/*`、`/admin/audit/export.csv`、`/favicon.ico`）注册在前，
-        会优先匹配，所以这里不需要特判它们。
-
-        不吞掉的路径：
-        - `api` / `static` / `thumb` 前缀 → 404 JSON；
-        - 带扩展名的路径（`*.js`、`*.png`…）→ 404 JSON，避免"资源 404 却返回 HTML"这种最难受的排查场景。
-        """
-        head = full_path.split("/", 1)[0]
-        if head in RESERVED_PREFIXES or ASSET_EXT.search(full_path):
-            return JSONResponse(
-                status_code=404,
-                content={"code": "NOT_FOUND", "data": None, "message": "资源不存在"},
-            )
-
-        if not INDEX_FILE.exists():
-            return JSONResponse(
-                status_code=503,
-                content={
-                    "code": "APP_NOT_BUILT",
-                    "data": None,
-                    "message": "前端产物缺失，请先执行 cd frontend && npm run build",
-                },
-            )
-
-        return FileResponse(
-            INDEX_FILE,
-            media_type="text/html",
-            headers={"Cache-Control": "no-cache"},
-        )
 
     return application
 
 
 app = create_app()
 
-__all__ = ["app", "create_app", "lifespan", "DIST_DIR", "INDEX_FILE"]
+__all__ = ["app", "create_app", "lifespan"]

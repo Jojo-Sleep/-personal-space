@@ -35,6 +35,14 @@ const PATHS = Object.freeze({
   image:
     '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.6"/><path d="M4 17l4.5-4.5 4 4 3-3L20 18"/>',
   file: '<path d="M13 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9z"/><path d="M13 3v6h6"/>',
+  /* 三种 Office 文档图标共用 `doc` 的外轮廓，靠内部符号区分类型：
+     用户在树里靠形状而不是读扩展名来认文件，轮廓一致时更容易一眼归类。 */
+  word:
+    '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M8 12h3M8 15h5"/>',
+  excel:
+    '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M8 12h8M8 15h8M12 12v6"/>',
+  ppt:
+    '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M10 12l5 3-5 3z"/>',
   video: '<rect x="3" y="5" width="13" height="14" rx="2"/><path d="M16 10l5-3v10l-5-3z"/>',
   archive:
     '<rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9"/><path d="M10 13h4"/>',
@@ -68,6 +76,20 @@ const PATHS = Object.freeze({
   settings:
     '<circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 0 0-.1-1.2l2-1.5-2-3.4-2.3 1a7 7 0 0 0-2-1.2L14.2 3H9.8l-.4 2.6a7 7 0 0 0-2 1.2l-2.3-1-2 3.4 2 1.5A7 7 0 0 0 5 12c0 .4 0 .8.1 1.2l-2 1.5 2 3.4 2.3-1a7 7 0 0 0 2 1.2l.4 2.7h4.4l.4-2.7a7 7 0 0 0 2-1.2l2.3 1 2-3.4-2-1.5c.1-.4.1-.8.1-1.2z"/>',
   pie: '<path d="M12 3.5v8.5h8.5A8.5 8.5 0 0 1 12 3.5z"/><path d="M20.5 12A8.5 8.5 0 1 1 12 3.5"/>',
+  /* 查看器专用：编辑、图片缩放、全屏适配、音频 */
+  pencil: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>',
+  /* 右键菜单专用 */
+  copy:
+    '<rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2.5"/>',
+  paste:
+    '<path d="M9 4.5h6"/><rect x="5.5" y="4.5" width="13" height="16" rx="2"/><path d="M9 9h6M9 13h6M9 17h3"/>',
+  'zoom-in':
+    '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/><path d="M11 8.2v5.6M8.2 11h5.6"/>',
+  'zoom-out': '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/><path d="M8.2 11h5.6"/>',
+  expand:
+    '<path d="M9 4H4v5"/><path d="M15 4h5v5"/><path d="M15 20h5v-5"/><path d="M9 20H4v-5"/>',
+  musical:
+    '<circle cx="7" cy="17.5" r="2.6"/><circle cx="18" cy="15.5" r="2.6"/><path d="M9.6 17.5V7l11-2v10.5"/>',
   'user-check':
     '<circle cx="9.5" cy="8" r="3.2"/><path d="M3 20c0-3.3 2.9-5.5 6.5-5.5 1.2 0 2.3.2 3.2.7"/><path d="M15.5 17l2 2 4-4"/>',
   x: '<path d="M6 6l12 12M18 6L6 18"/>',

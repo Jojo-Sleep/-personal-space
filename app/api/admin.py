@@ -133,6 +133,70 @@ async def admin_stats(
 # ---------------------------------------------------------------------------
 
 
+@router.post("/admin/users")
+async def create_user(
+    request: Request,
+    admin: AdminUser = Depends(api_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """新建前台账号（仅管理员）。
+
+    关闭演示种子（`PS_SEED_DEMO_DATA=false`）之后，这是系统里**唯一**能产生账号的
+    入口：演示库靠 `app.db.seed` 注入 36 个账号，生产空库只能在这里逐个开通。
+    账号与配额账本行一并建立（见 `adminsvc.create_user`），新账号首次登录即显示
+    「0 B / N GB」，上传后按真实字节累加。
+
+    Body: `{username, email, display_name, password, quota_gb?, group_name?}`
+    - 校验失败 → 422 `VALIDATION_ERROR`；
+    - 用户名 / 邮箱重复 → 409 `USERNAME_TAKEN` / `EMAIL_TAKEN`（不是 500）。
+    """
+    permsvc.assert_admin(admin, "users:write")
+    body = await _payload(request)
+    row = await adminsvc.create_user(
+        db,
+        username=body.get("username"),
+        email=body.get("email"),
+        display_name=body.get("display_name"),
+        password=body.get("password"),
+        quota_gb=body.get("quota_gb", adminsvc.DEFAULT_NEW_USER_QUOTA_GB),
+        group_name=body.get("group_name"),
+    )
+
+    await auditsvc.record_activity(
+        db,
+        actor_id=admin.user_id,
+        actor_name=await _actor_name(db, admin),
+        action="USER_CREATED",
+        target_type="user",
+        target_id=row.user.id,
+        title=f"新建了账号 {row.user.display_name}",
+        detail={
+            "username": row.user.username,
+            "email": row.user.email,
+            "quota_gb": round(row.quota.capacity / 1024**3, 1),
+        },
+    )
+    return json_ok(
+        {
+            "ok": True,
+            "user": {
+                "id": row.user.id,
+                "username": row.user.username,
+                "display_name": row.user.display_name,
+                "email": row.user.email,
+                "avatar_color": row.user.avatar_color,
+                "group_label": row.group_label,
+                "quota_gb": round(row.quota.capacity / 1024**3, 1),
+                "quota": quota_payload(row.quota),
+                "pct": int(row.pct),
+                "level": row.level,
+                "status": row.user.status,
+                "status_label": row.status_label,
+            },
+        }
+    )
+
+
 @router.post("/admin/users/{user_id}")
 async def update_user(
     user_id: int,
@@ -140,12 +204,16 @@ async def update_user(
     admin: AdminUser = Depends(api_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    """调整配额 / 启用禁用（只读审计员 403）。"""
+    """调整配额 / 启用禁用（只读审计员 403）。
+
+    `quota_gb` **原样**交给服务层收敛（口径与建号接口一致：1–1024 GB / 缺失即 422）。
+    这里不做 `float()` —— 裸转换会让 `{"quota_gb": "abc"}` 抛 `ValueError` 变成 500。
+    """
     permsvc.assert_admin(admin, "users:write")
     body = await _payload(request)
     row = None
     if "quota_gb" in body:
-        row = await adminsvc.set_quota(db, user_id, float(body["quota_gb"]))
+        row = await adminsvc.set_quota(db, user_id, body["quota_gb"])
     if "status" in body:
         row = await adminsvc.set_status(db, user_id, str(body["status"]))
     if row is None:
@@ -362,7 +430,6 @@ async def _review_detail_payload(db: AsyncSession, item: ReviewItem) -> dict[str
     }
 
 
-
 @router.post("/admin/audit/verify")
 async def audit_verify(
     admin: AdminUser = Depends(api_admin),
@@ -374,72 +441,8 @@ async def audit_verify(
     return json_ok(result.as_dict())
 
 
-@router.get("/admin/audit/export.csv")
-async def audit_export(
-    request: Request,
-    admin: AdminUser = Depends(api_admin),
-    db: AsyncSession = Depends(get_db),
-):
-    """导出案件文件（CSV）；只读审计员 403。"""
-    permsvc.assert_admin(admin, "audit:export")
-    params = request.query_params
-    time_key = params.get("range", "24h")
-    hours = auditsvc.TIME_RANGES.get(time_key, auditsvc.TIME_RANGES["24h"])[1]
-    queue_key = params.get("queue", "all")
-    if queue_key not in auditsvc.QUEUE_GROUPS:
-        queue_key = "all"
-    action_key = params.get("action", "all")
-    if action_key != "all" and action_key not in auditsvc.AUDIT_ACTIONS:
-        action_key = "all"
-    filename, csv_text, count = await auditsvc.export_csv(
-        db,
-        hours=hours,
-        queue_group=queue_key,
-        action=action_key,
-        include_system=params.get("system", "1") != "0",
-        keyword=(params.get("q") or "").strip(),
-        actor_id=admin.user_id,
-        actor_name=await _actor_name(db, admin),
-        actor_role=admin.role,
-    )
-    return json_ok({"file": filename, "rows": count, "csv": csv_text})
-
-
-@router.get("/audit/export.csv")
-async def audit_export_alias(
-    request: Request,
-    admin: AdminUser = Depends(api_admin),
-    db: AsyncSession = Depends(get_db),
-):
-    """架构 §6.2 约定的导出路径别名：直接返回 CSV 流（与 `/admin/audit/export.csv` 同源同权限）。"""
-    permsvc.assert_admin(admin, "audit:export")
-    params = request.query_params
-    time_key = params.get("range", "24h")
-    hours = auditsvc.TIME_RANGES.get(time_key, auditsvc.TIME_RANGES["24h"])[1]
-    queue_key = params.get("queue", "all")
-    if queue_key not in auditsvc.QUEUE_GROUPS:
-        queue_key = "all"
-    action_key = params.get("action", "all")
-    if action_key != "all" and action_key not in auditsvc.AUDIT_ACTIONS:
-        action_key = "all"
-    filename, csv_text, _rows = await auditsvc.export_csv(
-        db,
-        hours=hours,
-        queue_group=queue_key,
-        action=action_key,
-        include_system=params.get("system", "1") != "0",
-        keyword=(params.get("q") or "").strip(),
-        actor_id=admin.user_id,
-        actor_name=await _actor_name(db, admin),
-        actor_role=admin.role,
-    )
-    from fastapi.responses import Response
-
-    return Response(
-        content=("\ufeff" + csv_text).encode("utf-8"),
-        media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
-    )
+# 审计导出只保留一条实现：`GET /admin/audit/export.csv`（见 `app/web/media.py`）。
+# 它必须返回 CSV 二进制流供 `<a download>` 直接下载，不适合放在 `/api/*` 的 JSON 通道里。
 
 
 # ---------------------------------------------------------------------------

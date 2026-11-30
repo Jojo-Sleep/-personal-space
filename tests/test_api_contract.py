@@ -53,7 +53,11 @@ GREETINGS = ("凌晨好", "早上好", "上午好", "下午好", "晚上好")
 
 
 async def test_d1_stats_have_four_verified_numbers(auth_client):
-    """D1 四张统计卡：328 个文件 / 96 篇笔记 / 4 个空间 / 12.4 GB 已用。"""
+    """D1 四张统计卡：328 个文件 / 96 篇笔记 / 2 个空间 / 12.4 GB 已用。
+
+    「2 个空间」是 **membership 口径**（只算我参与的）：lin 在设计共建 + 2026 校招。
+    旧断言写 4 是「全库活跃空间数」旧口径的化石，见 `test_d1_space_card_matches_spaces_list_count`。
+    """
     http_client = await auth_client(LIN_EMAIL)
 
     data = data_of(await http_client.get("/api/dashboard"))
@@ -62,11 +66,39 @@ async def test_d1_stats_have_four_verified_numbers(auth_client):
     assert stats == {
         "files": ("328", "个"),
         "notes": ("96", "篇"),
-        "spaces": ("4", "个"),
+        "spaces": ("2", "个"),
         "storage": ("12.4 GB", ""),
     }
     # 每张卡都要有可点击的落地页与图标，否则前端会渲染出空白卡
     assert all(card["href"] and card["icon"] and card["label"] for card in data["stats"])
+
+
+async def test_d1_space_card_matches_spaces_list_count(auth_client):
+    """回归：首页统计卡「共享空间」== `/spaces` 卡片数 == 侧栏空间列表条数。
+
+    用户报障原文：「我的空间里边的共享空间数量与共享空间里边的数量不一致」
+    （首页显示 4、`/spaces` 只列出 2）。根因是 `services/stats.count_spaces()`
+    忘了按 `space_member.user_id` 过滤，返回全库活跃空间数。
+    这三个数字共用 membership 口径，任何一处改口径都必须同时满足本断言。
+    """
+    http_client = await auth_client(LIN_EMAIL)
+
+    dashboard = data_of(await http_client.get("/api/dashboard"))
+    spaces_page = data_of(await http_client.get("/api/spaces"))
+    bootstrap = data_of(await http_client.get("/api/bootstrap"))
+
+    card_value = next(card["value"] for card in dashboard["stats"] if card["key"] == "spaces")
+    page_count = len(spaces_page["cards"])
+    sidebar_count = len(bootstrap["nav"]["spaces"])
+
+    assert (card_value, page_count, sidebar_count) == ("2", 2, 2), (
+        "首页统计卡 / `/spaces` 列表 / 侧栏空间列表必须永远一致，"
+        f"实际：卡={card_value} 列表={page_count} 侧栏={sidebar_count}"
+    )
+    # 侧栏与列表不能是「同一份数据的两种顺序」以外的关系：名字集合必须相同
+    assert {space["name"] for space in bootstrap["nav"]["spaces"]} == {
+        card["space"]["name"] for card in spaces_page["cards"]
+    }
 
 
 async def test_d1_recent_files_are_seven_named_files(auth_client):
@@ -186,13 +218,13 @@ async def test_d3_note_detail_404_for_other_user(auth_client):
 
 
 async def test_d4_space_cards_member_counts(auth_client):
-    """D4 空间列表：4 张卡，成员数 7 / 3 / 4 / 2，并带归属说明。"""
+    """D4 空间列表：只返回「我参与的」，lin 可见 2 张卡（设计共建 7 人 / 2026 校招 2 人）。"""
     http_client = await auth_client(LIN_EMAIL)
 
     data = data_of(await http_client.get("/api/spaces"))
 
     cards = [(card["space"]["name"], card["member_count"]) for card in data["cards"]]
-    assert cards == [("设计共建", 7), ("作业投递箱", 3), ("读书会", 4), ("2026 校招", 2)]
+    assert cards == [("设计共建", 7), ("2026 校招", 2)]
     assert "文件属于空间本身" in data["ownership_note"], "归属说明缺失（AC-06）"
     assert data["quota"]["summary"].startswith("12.4 GB / 20 GB")
 

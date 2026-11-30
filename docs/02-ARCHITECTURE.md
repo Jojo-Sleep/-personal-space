@@ -46,7 +46,7 @@ app/config.py  app/security.py  app/deps.py   ← 横切（配置、哈希与签
 | 上游组件（长期方案） | 演示版替身 | 保留的接口（签名级） | 取舍与理由 |
 |---|---|---|---|
 | PostgreSQL 16（JSONB / 递归 CTE / 行级权限） | SQLite 3（WAL）单文件 `data/app.db` | `app/db/session.py:get_session() -> AsyncIterator[AsyncSession]`；`app/db/base.py:Base`；JSON 字段统一存 `TEXT`（`json.dumps(ensure_ascii=False)`），读写由 `services/*` 里的 `dump_json/load_json` 承担 | 单进程演示，无需并发写。目录树仍用 `parent_id` 邻接表，面包屑用 **Python 侧循环上溯**（≤5 层）代替递归 CTE，避免 SQL 方言差异 |
-| Redis（会话、限流、配额增量、队列缓存） | 进程内 `TTLCache`：`app/services/stats.py` 里的 `cache_get/cache_set/cache_delete/cache_incr`（dict + 到期时间戳，容量上限 2048 键，LRU 淘汰） | `cache_set(key, value, ttl)` / `cache_get(key, default=None)` / `cache_incr(key, ttl) -> int` / `cache_delete(key)` | 登录失败计数、提取码尝试计数、KPI 聚合缓存三处使用。**会话不存内存**（否则重启即掉线、无法"踢下线"），见下行的 `user_session` 表 |
+| Redis（会话、限流、配额增量、队列缓存） | 进程内 `TTLCache`：`app/services/stats.py` 里的 `cache_get/cache_incr/cache_delete`（dict + 到期时间戳，容量上限 2048 键，LRU 淘汰） | `cache_get(key, default=None)` / `cache_incr(key, ttl) -> int` / `cache_delete(key)` | 登录失败计数、提取码尝试计数、KPI 聚合缓存三处使用。**会话不存内存**（否则重启即掉线、无法"踢下线"），见下行的 `user_session` 表 |
 | Celery + Redis broker（缩略图、配额对账、邮件） | FastAPI `BackgroundTasks`（同进程、响应后执行）+ 请求时计算 | `storage.make_thumbnail(node_id)`、`quota.reconcile(owner_type, owner_id)`、`audit.enqueue_outbox(channel, to, subject, body)` | 单进程场景下 BackgroundTasks 已足够；对账改为「每次写操作后增量更新 + `/admin/users` 打开时对一次账」。**不留 Celery 兼容层**，因为它会诱导工程师引入进程 |
 | S3 / MinIO 对象存储 | 本地目录 `data/files/{owner_type}/{owner_id}/{uuid}{ext}` | `class StorageService(Protocol)`：`save(stream, key) -> int`、`open(key) -> AsyncIterator[bytes]`、`delete(key)`、`exists(key) -> bool`、`sha256(key) -> str`；`LocalDiskStorage(STORAGE_DIR)` 为实现 | 服务层只依赖 Protocol，替换 S3 只需新增一个实现类；`file_node` 只存 `storage_key`，从不存绝对路径 |
 | S3 预签名 URL 直传 / 直下载 | 应用中转：上传 `UploadFile` → 流式落盘；下载 `StreamingResponse` + `Content-Disposition` + `Accept-Ranges: bytes` | `file.stream_upload(...)` / `file.open_download(node_id) -> (filename, mime, size, iterator)` | 演示版文件都是元数据（仅 8 个真实占位文件），中转无性能问题；预签名语义用"一次性下载"等价 |
@@ -182,13 +182,14 @@ personal-space/
 │   │   ├── permission.py               role→actions 位掩码、空间 ACL 收窄、require_space_action、require_node_action、后台角色判定
 │   │   ├── review.py                   队列查询/计数/chips、单条决策、批量决策、跳过、SLA 与等待时长、上传者 90 天历史
 │   │   ├── audit.py                    append(哈希链)、verify_chain、record_activity、enqueue_outbox、export_csv
+│   │   ├── space_ops.py                空间生命周期：退出、转让所有权（含转出方退出）、解散（连文件/链接/邀请/配额账本）
 │   │   └── stats.py                    KPI 快照读取、D1 概览聚合、7 天柱状、队列健康度、TTLCache（cache_get/set/incr）
 │   ├── api/
 │   │   ├── __init__.py                 APIRouter 汇总 + json_ok/json_err + 统一异常映射为 {code,data,message}
 │   │   ├── misc.py                     /api/search、/api/prefs/theme、/api/placeholder、/api/todos、/healthz
 │   │   ├── file.py                     文件/文件夹 CRUD、上传、下载、回收站
 │   │   ├── note.py                     笔记列表/详情/新建/自动保存/删除
-│   │   ├── space.py                    成员角色变更、移除成员、邀请（占位）、新建空间、共享链接增改
+│   │   ├── space.py                    成员角色变更、移除成员、邀请、新建空间、共享链接增改、退出/转让/解散
 │   │   └── admin.py                    后台：KPI 刷新、用户配额/状态、踢下线、审核决策/批量/跳过、审计校验/导出
 │   ├── web/
 │   │   ├── __init__.py                 页面路由汇总 + 统一 render 辅助（注入 shell 上下文）

@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-CSS_DIR = PROJECT_ROOT / "app" / "static" / "css"
+CSS_DIR = PROJECT_ROOT / "frontend" / "public" / "css"
 SRC_DIR = PROJECT_ROOT / "frontend" / "src"
 
 HEX_RE = re.compile(r"#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\b")
@@ -129,7 +129,9 @@ def test_tokens_css_is_the_only_hex_owner():
 HARDCODE_PATTERNS = (
     (re.compile(r"(?<![\d,])328(?![\d,])"), "328"),
     (re.compile(r"1,286|(?<![\d,])1286(?![\d,])"), "1,286"),
-    (re.compile(r"(?<![\d.])96(?![\d.%])"), "96"),
+    # 96 是「共享文件数」的业务数字；`96px` 这类 CSS 长度不是业务数据，
+    # 所以 lookahead 里额外排除长度单位（否则每加一处 96px 栅格都会误报）
+    (re.compile(r"(?<![\d.])96(?![\d.%]|px|em|rem|vh|vw|deg)"), "96"),
 )
 
 

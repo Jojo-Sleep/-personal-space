@@ -378,16 +378,7 @@ MAIN_NOTE_MD = """# 周会纪要 · 10月16日
 ```
 """
 
-RECENT_NOTE_TITLES: tuple[str, ...] = (
-    "周会纪要 · 10月16日",
-    "深色模式设计要点",
-    "读书笔记 ·《置身事内》",
-)
-
 NOTEBOOK_NAMES: tuple[str, ...] = ("工作", "读书", "生活", "灵感")
-
-# 工作 44 / 读书 28 / 生活 24
-NOTEBOOK_DISTRIBUTION: dict[str, int] = {"工作": 44, "读书": 28, "生活": 24}
 
 TAG_NAMES: tuple[str, ...] = ("工作", "读书", "生活", "设计", "会议", "灵感")
 
@@ -1080,9 +1071,7 @@ __all__ = [
     "ACTIVITY_SEED",
     "MAIN_NOTE_TITLE",
     "MAIN_NOTE_MD",
-    "RECENT_NOTE_TITLES",
     "NOTEBOOK_NAMES",
-    "NOTEBOOK_DISTRIBUTION",
     "TAG_NAMES",
     "WORK_TITLES",
     "READ_TITLES",

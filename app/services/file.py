@@ -2,6 +2,14 @@
 
 分层约束：`web/` 与 `api/` 只调本模块与 `permission.py`，不直接写 SQL。
 配额口径统一走 `services/quota`：软删只搬移 used↔trash，彻底删除才释放。
+
+在线编辑有两条落盘路径（差别只在 Word）：
+  - 纯文本：`office.build_bytes(kind, text)`，Excel / PPT / 文本一直走这条；
+  - 受限富文本：`office.build_docx_from_html(html)`，只给 `.docx` 用。
+    为什么 Word 要单独一条：用户对文字处理器的期待是「选中一段就能改字体」，
+    而纯文本只能保住「一行一段」，字体/字号/颜色/对齐/列表全丢；转换逻辑
+    集中在 `office.py`（那里是唯一被测试反复往返验证的地方），本模块只负责
+    选路、配额与 `storage_key` 复用，不碰 OOXML 细节。
 """
 
 from __future__ import annotations
@@ -18,8 +26,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.db.base import app_time, file_time
 from app.errors import AppError, NotFoundError
-from app.models.file import OWNER_SPACE, OWNER_USER, FileNode
-from app.models.space import Space
+from app.models.file import OWNER_SPACE, FileNode
+from app.services import office as officesvc
 from app.services import quota as quotasvc
 from app.services import storage as storagesvc
 from app.security import humanize_bytes
@@ -47,6 +55,20 @@ TYPE_FILTERS = {
 
 MAX_ANCESTOR_DEPTH = 8
 MAX_FILENAME = 200
+
+# 在线看内容时的读取上限：256 KB 够看几千行，
+# 又不会把一个 10 MB 的日志整段塞进 JSON 响应里。
+CONTENT_READ_LIMIT = 256 * 1024
+
+# 在线保存的写入上限：8 MB。这是刻意的「防炸库」上限——
+# 保存是「纯文本整份重写成 OOXML」，8 MB 文本生成的文件会膨胀数倍。
+CONTENT_WRITE_LIMIT = 8 * 1024 * 1024
+
+# 三类降级提示（前端直接展示，因此写成完整句子）
+HINT_PLACEHOLDER = "演示占位文件，没有真实内容，可下载查看"
+HINT_CORRUPT = "文档已损坏，无法在线编辑，可下载查看"
+HINT_UNSUPPORTED = "该类型不支持在线编辑"
+HINT_TRUNCATED = "仅显示前 256 KB，保存会覆盖整份文件"
 
 
 # ---------------------------------------------------------------------------
@@ -116,16 +138,6 @@ async def get_node(db: AsyncSession, node_id: int | None) -> FileNode | None:
     if not node_id:
         return None
     return await db.get(FileNode, node_id)
-
-
-async def children_count(db: AsyncSession, node_id: int) -> int:
-    """未删除子节点数量。"""
-    total = await db.execute(
-        select(func.count())
-        .select_from(FileNode)
-        .where(FileNode.parent_id == node_id, FileNode.deleted_at.is_(None))
-    )
-    return int(total.scalar_one() or 0)
 
 
 async def child_counts(db: AsyncSession, node_ids: list[int]) -> dict[int, int]:
@@ -424,10 +436,7 @@ def build_items(
     db: AsyncSession, nodes: list[FileNode], child_counts_map: dict[int, int] | None = None
 ) -> list[ItemView]:
     """把 ORM 节点批量转成展示行。"""
-    dir_ids = [node.id for node in nodes if node.is_dir]
-    counts_map = child_counts_map
-    if counts_map is None:
-        counts_map = {}
+    counts_map = child_counts_map or {}
 
     items: list[ItemView] = []
     for node in nodes:
@@ -497,16 +506,6 @@ def sort_options(current: str) -> list[dict[str, Any]]:
         {"value": value, "label": label, "current": value == current}
         for value, label in SORT_LABELS.items()
     ]
-
-
-def subtree_size(nodes: list[FileNode]) -> int:
-    """一组节点的体积合计（文件夹记 0）。"""
-    return sum(int(node.size or 0) for node in nodes if not node.is_dir)
-
-
-def quota_owner(user_id: int) -> tuple[str, int]:
-    """个人空间的配额归属键。"""
-    return OWNER_USER, user_id
 
 
 # ---------------------------------------------------------------------------
@@ -651,6 +650,253 @@ async def upload(
     return node
 
 
+async def create_document(
+    db: AsyncSession,
+    *,
+    owner_type: str,
+    owner_id: int,
+    parent_id: int | None,
+    kind: str,
+    name: str,
+    created_by: int,
+    commit: bool = True,
+) -> FileNode:
+    """新建一份在线文档（Word / Excel / PPT / 纯文本）。
+
+    刻意**复用 `upload()`** 而不是自己写落盘逻辑：配额校验、同父去重、
+    sha256、图片缩略图、file_count 记账全都只有一份实现，新建文档与上传
+    文件的行为因此天然一致（也意味着以后改上传口径，这里自动跟着变）。
+
+    Args:
+        kind: `office.DOC_KINDS` 之一，决定扩展名、MIME 与初始内容。
+        name: 用户给的名字；为空用默认名。没有扩展名时自动补上 kind 的扩展名；
+            **带了别的扩展名则以用户为准**（例如把 Word 文档命名成 `.md`
+            以配合外部工具），此时 MIME 仍写真实字节的 MIME。
+
+    Raises:
+        AppError: 名称含斜杠或 kind 非法（422）、配额不足（409，由 quota 抛）。
+    """
+    spec = officesvc.spec_of(kind)
+    clean = (name or "").strip()
+    if "/" in clean or "\\" in clean:
+        raise AppError("VALIDATION_ERROR", "名称不能包含斜杠", 422)
+
+    final_name = clean or spec["default_name"]
+    if "." not in final_name:
+        final_name = f"{final_name}{spec['ext']}"
+
+    data = officesvc.build_bytes(kind, officesvc.template_text(kind))
+    node = await upload(
+        db,
+        owner_type=owner_type,
+        owner_id=owner_id,
+        parent_id=parent_id,
+        filename=final_name,
+        data=data,
+        created_by=created_by,
+        commit=False,
+    )
+    # MIME 以**真实字节**为准：用户可能给了一个不同扩展名的名字，
+    # 但文件内容一定是 kind 对应的 OOXML/纯文本格式。
+    node.mime = spec["mime"]
+    await db.flush()
+    if commit:
+        await db.commit()
+    return node
+
+
+def _split_owner(node: FileNode) -> tuple[str, int]:
+    """节点归属键（写配额时统一取这里，避免各处手写 owner 字段）。"""
+    return node.owner_type, node.owner_id
+
+
+def _content_result(
+    kind: str,
+    text: str,
+    hint: str,
+    size_text: str,
+    *,
+    placeholder: bool = False,
+    truncated: bool = False,
+    html: str = "",
+) -> dict[str, Any]:
+    """统一的读内容返回结构（服务层内部复用，字段语义见 `read_content`）。"""
+    return {
+        "kind": kind,
+        "text": text,
+        "html": html,
+        "hint": hint,
+        "size_text": size_text,
+        "placeholder": placeholder,
+        "truncated": truncated,
+    }
+
+
+def _read_stream(key: str, limit: int | None = None) -> tuple[bytes, bool]:
+    """按块读取对象；给了 `limit` 就截断，返回 `(字节, 是否被截断)`。"""
+    store = storagesvc.get_storage()
+    if limit is None:
+        return b"".join(store.open_stream(key)), False
+    buffer = bytearray()
+    for chunk in store.open_stream(key):
+        if len(buffer) + len(chunk) > limit:
+            buffer.extend(chunk[: limit - len(buffer)])
+            return bytes(buffer), True
+        buffer.extend(chunk)
+    return bytes(buffer), False
+
+
+async def read_content(db: AsyncSession, node: FileNode) -> dict[str, Any]:
+    """读取节点可在线编辑的内容。
+
+    返回 `{kind, text, html, hint, size_text, placeholder, truncated}`。
+
+    `text` 是**纯文本**视图（预览、字数统计、Word 以外的编辑器都用它）；
+    `html` 只有 Word 有值，是受限富文本（字体/字号/颜色/对齐/列表），
+    前端编辑 Word 时用它初始化编辑器。为什么不让所有类型都给 html：
+    Excel 的"真格式"是单元格，PPT 是页对象，把它们硬塞成 HTML 只会
+    造出既不像表格也不像幻灯片的假富文本。
+
+    **这里不判断 `editable`**：能否编辑是「当前用户对这个节点有没有 EDIT 位」
+    的问题，只有 API 层拿得到 `User`，服务层拿到的 `node` 里没有任何身份信息。
+    服务层只负责回答「这份文件能不能被编辑」——即 `placeholder`（占位/损坏，
+    写进去只会清空原文件）。
+
+    三种降级（都不会抛异常，前端按 `hint` 提示、按 `placeholder` 置灰编辑器）：
+      1. 认不出类型（zip/图片/视频…）→ `kind="unsupported"`；
+      2. 没有存储对象（种子里的元数据文件）→ `text=""` + 占位提示；
+      3. 有对象但解析失败（占位字节被命名成 `.docx`、真实损坏文件）→ 同上。
+
+    Args:
+        db: 会话（当前实现未用到查询，保留参数是为了与其它服务函数同签名）。
+        node: 已通过权限校验的节点。
+    """
+    size_text = humanize_bytes(int(node.size or 0))
+    kind = officesvc.detect_kind(node.name, node.mime)
+    if kind is None:
+        return _content_result(
+            officesvc.KIND_UNSUPPORTED, "", HINT_UNSUPPORTED, size_text
+        )
+
+    store = storagesvc.get_storage()
+    if not node.storage_key or not store.exists(node.storage_key):
+        return _content_result(
+            kind, "", HINT_PLACEHOLDER, size_text, placeholder=True
+        )
+
+    if kind == officesvc.KIND_TEXT:
+        raw, truncated = _read_stream(node.storage_key, CONTENT_READ_LIMIT)
+        return _content_result(
+            kind,
+            raw.decode("utf-8", errors="replace"),
+            HINT_TRUNCATED if truncated else "",
+            size_text,
+            truncated=truncated,
+        )
+
+    raw, _ = _read_stream(node.storage_key)
+    try:
+        text = officesvc.extract_text(kind, raw)
+    except AppError:
+        # 扩展名与真实字节不一致时的兜底：用户可以把 docx 改名成 .md，
+        # 此时按 MIME 再试一次，能读出来就按真实格式编辑。
+        alternate = officesvc.detect_kind("", node.mime)
+        if alternate and alternate != kind and alternate != officesvc.KIND_TEXT:
+            try:
+                text = officesvc.extract_text(alternate, raw)
+                return _content_result(
+                    alternate, text, "", size_text, html=_safe_html(alternate, raw)
+                )
+            except AppError:
+                pass
+        return _content_result(
+            kind, "", HINT_CORRUPT, size_text, placeholder=True
+        )
+    return _content_result(kind, text, "", size_text, html=_safe_html(kind, raw))
+
+
+def _safe_html(kind: str, raw: bytes) -> str:
+    """抽 Word 的富文本；解析失败返回空串。
+
+    为什么要单独兜一层：`extract_text()` 已经成功说明文件"大致能读"，
+    但富文本抽取走的是另一条路径（遍历 run 与样式表），样式表异常时
+    它仍可能抛错。此时**宁可退成纯文本编辑，也不能让整个预览 500**。
+    """
+    if kind != officesvc.KIND_WORD:
+        return ""
+    try:
+        return officesvc.extract_html_from_docx(raw)
+    except Exception:  # noqa: BLE001 - 富文本抽取失败不影响纯文本可用
+        return ""
+
+
+async def write_content(
+    db: AsyncSession,
+    node: FileNode,
+    text: str,
+    *,
+    html: str | None = None,
+    commit: bool = True,
+) -> dict[str, Any]:
+    """把编辑器里的内容整份写回文件（Word/Excel/PPT/文本）。
+
+    Word 传了 `html` 时走**富文本**路径（`build_docx_from_html`），能保住
+    字体/字号/颜色/对齐/列表；其它类型、以及 Word 没有 `html` 时仍走原来的
+    纯文本路径（`build_bytes`），行为与之前完全一致——Excel 与 PPT 的
+    编辑模型是"一行一段/一页一份文本"，没有富文本语义。
+
+    **复用同一个 `storage_key`**：换 key 会让旧对象变成没有任何引用指向的
+    垃圾（本地磁盘实现里没有任何 GC，泄漏是永久的）。体积变小也不换 key，
+    代价只是磁盘上多出来的尾部字节被新内容覆盖。
+
+    Args:
+        text: 新的纯文本内容（整份覆盖，不是增量）；`html` 有值时仅用来兜底。
+        html: Word 专用的受限富文本（`None` / 空串 = 按纯文本处理）。
+
+    Returns:
+        `{size, size_text}`。
+
+    Raises:
+        AppError: 不支持的类型 / 文件夹（422）、内容过大（422）、配额不足（409）。
+    """
+    if node.is_dir:
+        raise AppError("VALIDATION_ERROR", "文件夹不支持在线编辑", 422)
+    kind = officesvc.detect_kind(node.name, node.mime)
+    if not officesvc.is_doc_kind(kind):
+        raise AppError("VALIDATION_ERROR", HINT_UNSUPPORTED, 422)
+
+    if kind == officesvc.KIND_WORD and html:
+        data = officesvc.build_docx_from_html(html)
+    else:
+        data = officesvc.build_bytes(str(kind), text)
+    if len(data) > CONTENT_WRITE_LIMIT:
+        raise AppError("VALIDATION_ERROR", "内容过大，单次保存上限 8MB", 422)
+
+    owner_type, owner_id = _split_owner(node)
+    old_size = int(node.size or 0)
+    new_size = len(data)
+    # 只有「变大」才需要容量校验：变小永远安全，且能顺手回收空间
+    if new_size > old_size:
+        await quotasvc.ensure_capacity(db, owner_type, owner_id, new_size - old_size)
+
+    store = storagesvc.get_storage()
+    key = node.storage_key or storagesvc.new_key(owner_type, owner_id, node.name)
+    written = store.save(data, key)
+
+    node.storage_key = key
+    node.mime = officesvc.spec_of(str(kind))["mime"]
+    node.size = written
+    node.sha256 = hashlib.sha256(data).hexdigest()
+    node.updated_at = app_time()
+    await db.flush()
+    await quotasvc.add(
+        db, owner_type, owner_id, written - old_size, commit=False
+    )
+    if commit:
+        await db.commit()
+    return {"size": written, "size_text": humanize_bytes(written)}
+
+
 async def rename(db: AsyncSession, node: FileNode, name: str, commit: bool = True) -> FileNode:
     """重命名（同父下去重）。"""
     clean = (name or "").strip()
@@ -691,6 +937,135 @@ async def move(
     if commit:
         await db.commit()
     return node
+
+
+async def copy_node(
+    db: AsyncSession,
+    node: FileNode,
+    *,
+    parent_id: int | None,
+    created_by: int,
+    commit: bool = True,
+) -> FileNode:
+    """把节点复制到 `parent_id` 下，返回副本根节点。
+
+    资源管理器里「复制 + 粘贴」的语义是**生成副本**（而不是移动），所以这里新建
+    节点而不是改 `parent_id`；同目录粘贴时靠 `unique_name()` 得到 `名称(1).ext`。
+
+    三种情况的处理（很重要，改之前先读）：
+      1. **有真实字节的文件**：复用 `upload()`，缩略图/同父去重/配额/`sha256` 全部同源；
+      2. **只有元数据的文件**（种子库常态）：直接建节点，按元数据 `size` 记账。
+         账本口径本来就是"按声明体积"，不按磁盘真实字节，所以这样是自洽的；
+      3. **文件夹**：先建同名目录，再递归复制子节点（含子目录），深度由 `_COPY_LIMIT` 兜底。
+
+    Args:
+        node: 已通过 `VIEW` 校验的源节点。
+        parent_id: 目标目录（`None` = 同一归属的根）。
+        created_by: 操作者 id（写进新节点的 `created_by`）。
+
+    Raises:
+        AppError: 目标不是文件夹 / 跨空间 / 复制进自己的子树（422），配额不足（409）。
+    """
+    if parent_id == node.id:
+        raise AppError("VALIDATION_ERROR", "不能复制到自身", 422)
+    if parent_id is not None:
+        target = await db.get(FileNode, parent_id)
+        if target is None or not target.is_dir:
+            raise AppError("VALIDATION_ERROR", "目标不是文件夹", 422)
+        if target.owner_type != node.owner_type or target.owner_id != node.owner_id:
+            raise AppError("VALIDATION_ERROR", "不能跨空间复制", 422)
+        if node.is_dir:
+            chain = await ancestors(db, target)
+            if any(item.id == node.id for item in chain):
+                raise AppError("VALIDATION_ERROR", "不能复制到自己的子目录", 422)
+
+    counter = [0]
+    copy = await _copy_into(db, node, parent_id, created_by, counter)
+    if commit:
+        await db.commit()
+    return copy
+
+
+# 单次复制最多落多少个节点：防止有人对着大目录狂点「粘贴」把库撑爆
+_COPY_LIMIT = 500
+
+
+async def _copy_into(
+    db: AsyncSession,
+    node: FileNode,
+    parent_id: int | None,
+    created_by: int,
+    counter: list[int],
+) -> FileNode:
+    """递归复制单个节点（内部工具，`counter` 是共享的节点计数）。"""
+    counter[0] += 1
+    if counter[0] > _COPY_LIMIT:
+        raise AppError(
+            "VALIDATION_ERROR", f"单次最多复制 {_COPY_LIMIT} 个节点，请分批操作", 422
+        )
+
+    if node.is_dir:
+        folder = await create_folder(
+            db,
+            owner_type=node.owner_type,
+            owner_id=node.owner_id,
+            parent_id=parent_id,
+            name=node.name,
+            created_by=created_by,
+            commit=False,
+        )
+        rows = await db.execute(
+            select(FileNode)
+            .where(FileNode.parent_id == node.id, FileNode.deleted_at.is_(None))
+            .order_by(FileNode.is_dir.desc(), FileNode.id.asc())
+        )
+        for child in rows.scalars().all():
+            await _copy_into(db, child, folder.id, created_by, counter)
+        return folder
+
+    store = storagesvc.get_storage()
+    if node.storage_key and store.exists(node.storage_key):
+        raw = b"".join(store.open_stream(node.storage_key))
+        copy = await upload(
+            db,
+            owner_type=node.owner_type,
+            owner_id=node.owner_id,
+            parent_id=parent_id,
+            filename=node.name,
+            data=raw,
+            created_by=created_by,
+            commit=False,
+        )
+        # MIME 以源节点为准：`guess_mime()` 对无扩展名/怪扩展名会退成 octet-stream，
+        # 而源节点可能是有确切 MIME 的（例如新建文档时按真实字节写的那一个）
+        copy.mime = node.mime
+        await db.flush()
+        return copy
+
+    final_name = await unique_name(
+        db, node.owner_type, node.owner_id, parent_id, node.name
+    )
+    size = int(node.size or 0)
+    if size:
+        await quotasvc.ensure_capacity(db, node.owner_type, node.owner_id, size)
+    copy = FileNode(
+        owner_type=node.owner_type,
+        owner_id=node.owner_id,
+        parent_id=parent_id,
+        is_dir=False,
+        name=final_name,
+        mime=node.mime,
+        size=size,
+        created_by=created_by,
+        created_at=app_time(),
+        updated_at=app_time(),
+    )
+    db.add(copy)
+    await db.flush()
+    await quotasvc.add(
+        db, node.owner_type, node.owner_id, size, file_delta=1, commit=False
+    )
+    return copy
 
 
 async def soft_delete(db: AsyncSession, node: FileNode, commit: bool = True) -> int:
@@ -825,22 +1200,6 @@ async def open_download(db: AsyncSession, node: FileNode) -> DownloadStream:
     )
 
 
-async def find_dir_by_name(
-    db: AsyncSession, owner_type: str, owner_id: int, name: str
-) -> FileNode | None:
-    """按名字找目录（分享页定位 `设计稿` 用）。"""
-    result = await db.execute(
-        select(FileNode).where(
-            FileNode.owner_type == owner_type,
-            FileNode.owner_id == owner_id,
-            FileNode.is_dir.is_(True),
-            FileNode.name == name,
-            FileNode.deleted_at.is_(None),
-        )
-    )
-    return result.scalar_one_or_none()
-
-
 async def space_root(db: AsyncSession, space_id: int) -> FileNode | None:
     """空间根下第一个目录（设计共建 → `设计稿`）。"""
     result = await db.execute(
@@ -856,14 +1215,6 @@ async def space_root(db: AsyncSession, space_id: int) -> FileNode | None:
     return result.scalar_one_or_none()
 
 
-async def ensure_space(db: AsyncSession, space_id: int) -> Space:
-    """取空间或抛 404。"""
-    space = await db.get(Space, space_id)
-    if space is None:
-        raise NotFoundError("空间不存在")
-    return space
-
-
 __all__ = [
     "SORT_FIELDS",
     "SORT_LABELS",
@@ -872,7 +1223,6 @@ __all__ = [
     "DirView",
     "DownloadStream",
     "get_node",
-    "children_count",
     "child_counts",
     "list_dir",
     "count_dir",
@@ -891,14 +1241,18 @@ __all__ = [
     "build_items",
     "dir_view",
     "sort_options",
-    "subtree_size",
-    "quota_owner",
     "unique_name",
     "guess_mime",
     "create_folder",
     "upload",
+    "create_document",
+    "read_content",
+    "write_content",
+    "CONTENT_READ_LIMIT",
+    "CONTENT_WRITE_LIMIT",
     "rename",
     "move",
+    "copy_node",
     "soft_delete",
     "restore",
     "purge",
@@ -907,9 +1261,7 @@ __all__ = [
     "open_thumbnail",
     "THUMB_HEIGHT",
     "image_nodes",
-    "find_dir_by_name",
     "space_root",
-    "ensure_space",
 ]
 
 

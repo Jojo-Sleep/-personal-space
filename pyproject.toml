@@ -6,7 +6,7 @@ description = "知远空间 · 个人空间网站（云盘 + 备忘录 + 共享�
 requires-python = ">=3.12"
 dependencies = [
   "fastapi>=0.162,<0.163",
-  "uvicorn>=0.54",
+  "uvicorn[standard]>=0.54",   # [standard] 含 watchfiles（--reload 文件监听）、httptools
   "sqlalchemy[asyncio]>=2.1,<2.2",   # [asyncio] 拉 greenlet：AsyncSession 必需
   "aiosqlite>=0.22",
   "pydantic-settings>=2.16",
@@ -15,12 +15,25 @@ dependencies = [
   "itsdangerous",
   "markdown-it-py",
   "pillow",
+  "python-docx>=1.2.0",
+  "openpyxl>=3.1.5",
+  "python-pptx>=1.0.2",
 ]
 
-[tool.uv]
-# 关键：断网环境下 uv 不得发起依赖解析请求
-offline = true
+[dependency-groups]
+# 测试与开发依赖：`uv sync` 默认会安装本组，因此 `uv run pytest` 可直接用。
+# 注意：这些包必须写在这里，否则 `uv sync` 会把它们当作「多余包」从 .venv 中移除。
+dev = [
+  "pytest>=9",
+  "pytest-asyncio>=1.4",
+  "httpx>=0.28",
+  "websockets>=15",   # tests/test_responsive_cdp.py 用 CDP 驱动 Edge
+]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+# 显式声明异步夹具的事件循环作用域，消掉 pytest-asyncio 的弃用警告
+asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+# 让 `uv run pytest`（console script，不把 cwd 放进 sys.path）也能 import app
+pythonpath = ["."]

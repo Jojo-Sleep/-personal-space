@@ -20,7 +20,6 @@ from app.models.file import OWNER_SPACE, FileNode
 from app.models.share import (
     LINK_ACTIVE,
     LINK_DISABLED,
-    LINK_EXPIRED,
     MODE_DOWNLOAD,
     MODE_LABELS,
     MODE_PREVIEW,
@@ -30,18 +29,18 @@ from app.models.share import (
 )
 from app.security import safe_compare
 from app.services import file as filesvc
-from app.services import quota as quotasvc
 from app.services import stats
 
 MAX_CODE_ATTEMPTS = 5
 CODE_WINDOW_SECONDS = 900
 GRANT_MAX_AGE = 1800  # 提取码通过后的授权有效期（30 分钟）
-PUBLIC_DOMAIN = "space.zhiyuan.dev"
+#: 对外短链域名（演示版为占位域名，带 scheme 便于前端直接复制/打开）。
+PUBLIC_DOMAIN = "https://space.zhiyuan.dev"
 
-INVALID_TEXT = "链接不存在或已失效"
-EXPIRED_TEXT = "链接已过期"
-DISABLED_TEXT = "链接已被停用"
 LIMIT_TEXT = "下载次数已用尽"
+
+#: `PATCH /api/shares/{id}` 的有效期选项（**单位是天**，`0` = 不限期）。
+EXPIRY_OPTIONS: tuple[int, ...] = (0, 1, 7, 30)
 
 
 @dataclass(slots=True)
@@ -62,7 +61,7 @@ class ShareView:
 
 
 def short_url(code: str) -> str:
-    """对外短链（演示版为静态占位域名）。"""
+    """对外短链：`https://space.zhiyuan.dev/s/<code>`（演示版为静态占位域名）。"""
     return f"{PUBLIC_DOMAIN}/s/{code}"
 
 
@@ -218,6 +217,79 @@ async def set_status(
     return link
 
 
+def _fresh_access_code(current: str | None) -> str:
+    """生成一个与 `current` **不同**的 4 位码。
+
+    `new_access_code()` 是 0000–9999 的随机数，有 1/10000 的概率撞上旧码；
+    「重置提取码」这个动作语义上必须换掉旧码，否则用户会以为没生效。
+    """
+    code = new_access_code()
+    while code == current:
+        code = new_access_code()
+    return code
+
+
+async def update_settings(
+    db: AsyncSession,
+    link: ShareLink,
+    *,
+    title: str | None = None,
+    mode: str | None = None,
+    expires_in: int | None = None,
+    need_code: bool | None = None,
+    regenerate_code: bool = False,
+    commit: bool = True,
+) -> ShareLink:
+    """按「省略即不改」语义更新分享设置。
+
+    Args:
+        db: 会话。
+        link: 目标链接。
+        title: 新标题（`None` = 不改）。
+        mode: `preview` / `download` / `upload`（`None` = 不改）。
+        expires_in: **天**；`None` = 保持原 `expires_at` 不动，`0` = 改为不限期。
+        need_code: `None` = 不改；`False` 会同时清空 `access_code`；
+            `True` 且原本无码时自动补一个。
+        regenerate_code: 换一个新码（只在 `need_code` 为真时有意义）。
+        commit: 是否提交。
+
+    Returns:
+        更新后的链接。
+
+    Raises:
+        AppError: `mode` / `expires_in` 取值非法（422）。
+    """
+    if mode is not None:
+        if mode not in MODES:
+            raise AppError("VALIDATION_ERROR", "权限取值不合法", 422)
+        link.mode = mode
+
+    if title is not None:
+        link.title = title[:120]
+
+    if expires_in is not None:
+        if int(expires_in) not in EXPIRY_OPTIONS:
+            raise AppError("VALIDATION_ERROR", "有效期取值不合法", 422)
+        days = int(expires_in)
+        # `0` 显式表示"改为不限期"；只有当调用方真的传了 expires_in 才动这个字段
+        link.expires_at = app_time() + timedelta(days=days) if days else None
+
+    if need_code is not None:
+        link.need_code = need_code
+        if not need_code:
+            # 关掉提取码 → 旧码立即失效，别在库里留一个"看似能用"的字符串
+            link.access_code = None
+        elif regenerate_code or not link.access_code:
+            link.access_code = _fresh_access_code(link.access_code)
+    elif regenerate_code and link.need_code:
+        link.access_code = _fresh_access_code(link.access_code)
+
+    await db.flush()
+    if commit:
+        await db.commit()
+    return link
+
+
 # ---------------------------------------------------------------------------
 # 投递箱
 # ---------------------------------------------------------------------------
@@ -267,15 +339,6 @@ async def list_for_space(db: AsyncSession, space_id: int) -> list[ShareLink]:
         .where(ShareLink.space_id == space_id)
         .order_by(ShareLink.id)
     )
-    return list(result.scalars().all())
-
-
-async def list_for_owner(db: AsyncSession, user_id: int | None) -> list[ShareLink]:
-    """某人创建的链接（`/spaces` 列表变体用）。"""
-    stmt = select(ShareLink).order_by(ShareLink.id)
-    if user_id:
-        stmt = stmt.where(ShareLink.created_by == user_id)
-    result = await db.execute(stmt)
     return list(result.scalars().all())
 
 
@@ -363,14 +426,6 @@ async def browse_items(db: AsyncSession, link: ShareLink) -> list[filesvc.ItemVi
     return filesvc.build_items(db, nodes, counts_map)
 
 
-async def owner_quota(db: AsyncSession, link: ShareLink) -> dict[str, str]:
-    """投递箱页面上的空间配额行。"""
-    if not link.space_id:
-        return {}
-    view = await quotasvc.account(db, OWNER_SPACE, link.space_id)
-    return {"used": view.used_text, "cap": view.capacity_text}
-
-
 async def ensure_link(db: AsyncSession, share_id: int) -> ShareLink:
     """按 id 取链接或抛 404。"""
     link = await db.get(ShareLink, share_id)
@@ -384,10 +439,8 @@ __all__ = [
     "MAX_CODE_ATTEMPTS",
     "GRANT_MAX_AGE",
     "PUBLIC_DOMAIN",
-    "INVALID_TEXT",
-    "EXPIRED_TEXT",
-    "DISABLED_TEXT",
     "LIMIT_TEXT",
+    "EXPIRY_OPTIONS",
     "short_url",
     "new_code",
     "new_access_code",
@@ -399,9 +452,9 @@ __all__ = [
     "touch",
     "create",
     "set_status",
+    "update_settings",
     "deliver_upload",
     "list_for_space",
-    "list_for_owner",
     "expiry_text",
     "mode_text",
     "status_text",
@@ -410,11 +463,11 @@ __all__ = [
     "grant_token",
     "grant_valid",
     "browse_items",
-    "owner_quota",
     "ensure_link",
     "MODE_PREVIEW",
     "MODE_DOWNLOAD",
     "MODE_UPLOAD",
+    "MODES",
     "MODE_LABELS",
     "settings",
 ]

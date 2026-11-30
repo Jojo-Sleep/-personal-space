@@ -16,9 +16,9 @@ class Settings(BaseSettings):
     """全局配置。所有项均可通过 `PS_` 前缀的环境变量覆盖。"""
 
     # ---- 品牌常量（PRD Q1：收敛为三个常量，一行可切） ----
-    APP_NAME: str = "知远空间"
-    APP_NAME_LOGIN: str = "纸间"
-    APP_NAME_ADMIN: str = "纸间 · 管理后台"
+    APP_NAME: str = "共享空间"
+    APP_NAME_LOGIN: str = "共享空间"
+    APP_NAME_ADMIN: str = "共享空间 · 管理后台"
     APP_TAGLINE: str = "文件、笔记与共享空间，一个账号全部打通。"
     ICP_TEXT: str = "京ICP备00000000号-1"
 
@@ -35,6 +35,25 @@ class Settings(BaseSettings):
     STORAGE_DIR: Path = DATA_DIR / "files"
     THUMB_DIR: Path = DATA_DIR / "thumbs"
     EXPORT_DIR: Path = DATA_DIR / "exports"
+
+    # ---- 演示种子 ----
+    # True（默认）：启动时幂等注入演示种子（36 个演示账号 / 12.4 GiB 假容量基线 /
+    #   1,284 条审计链……），即"演示站"行为；
+    # False：启动时**只建目录、只建表**，一行数据都不写。生产首次部署请设
+    #   `PS_SEED_DEMO_DATA=false`，再用 `POST /api/admin/users` 建第一个真实账号 ——
+    #   否则密码统一为演示口令的 36 个账号会被公开，且库里会凭空多出 12.4 GiB 假占用。
+    SEED_DEMO_DATA: bool = True
+
+    # ---- 首启管理员（生产空库的唯一入口）----
+    # 关掉种子后库里没有任何账号，而建号接口 `POST /api/admin/users` 需要
+    # **已登录的管理员** —— 首次部署只能靠这两个变量引导出一个超级管理员。
+    # 规则：仅当 `admin_user` 表为空时生效（幂等，重复启动不会重复创建）；
+    # 两个变量必须同时设置、密码至少 8 位，否则只打 ERROR 不阻断启动；
+    # 两者都留空（默认）= 不启用，演示站行为零变化。
+    # ⚠️ 创建成功后请立刻从 `.env` / compose 的 environment 里删掉
+    # `PS_BOOTSTRAP_ADMIN_PASSWORD`，并登录后台改密。
+    BOOTSTRAP_ADMIN_EMAIL: str = ""
+    BOOTSTRAP_ADMIN_PASSWORD: str = ""
 
     # ---- 业务上限 ----
     UPLOAD_MAX_MB: int = 10

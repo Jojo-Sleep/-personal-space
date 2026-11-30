@@ -1,16 +1,19 @@
-# 构建上下文瘦身：这些都不该进镜像（也不会进 build context，构建更快）
+# 构建上下文瘦身（同时保证前端代码不进镜像）
+# 前端整个目录都不需要：镜像里只跑后端 API
+frontend/
+node_modules/
+
+# Python 虚拟环境与缓存
 .venv/
 venv/
+.venv_backup/
 __pycache__/
 *.py[cod]
 *.egg-info/
 
-# 运行时数据（数据库 / 占位文件 / 缩略图 / 导出）
+# 运行时数据（数据库 / 占位文件 / 缩略图 / 导出）—— 由命名卷提供
 data/
-
-# 前端依赖与产物：dist 由 Dockerfile 的 stage1 现算，避免本地旧产物混进镜像
-frontend/node_modules/
-app/static/dist/
+data_bak*/
 
 # 测试与文档
 tests/
@@ -20,6 +23,7 @@ docs/
 # 仓库与工具链噪音
 .git/
 .github/
+.workbuddy/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/

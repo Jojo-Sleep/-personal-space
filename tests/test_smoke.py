@@ -1,8 +1,8 @@
-"""冒烟：应用能装配、根路径与未知路径都落到 SPA 壳、静态资源可取、`/thumb` 未登录 401。
+"""冒烟：应用能装配、后端只认 `/api/*`、`/thumb` 未登录 401。
 
-改造后「未知路径返回 404 错误页」的行为消失了：404 由前端 `NotFoundView` 渲染
-（`/:pathMatch(.*)*`），服务端只负责把 `index.html` 交出去。所以这里断言的是
-**壳 200 + 客户端 404 路由存在**，而不是服务端 404。
+前后端分离后，「访问 `/` 或任意页面路径拿到 HTML 壳」这件事已经不存在了：
+页面由前端产物自己提供（见 `test_spa_build.py`），后端对一切非 API 路径一律 404 JSON；
+唯一例外是 `/`——它回一段 `API_ONLY` 的 JSON 指路牌，避免把"纯 API 服务"误判成白屏故障。
 """
 
 from __future__ import annotations
@@ -22,31 +22,25 @@ async def test_app_starts_and_healthz_ok(client):
     assert payload["db"] is True
 
 
-async def test_root_serves_spa_shell_not_redirect(client):
-    """站点根不再 302 到 /login，而是直接给壳（分流由前端守卫做）。"""
+async def test_root_is_json_hint_not_html(client):
+    """站点根不再返回页面（更不 302），而是 `API_ONLY` JSON 指路牌。"""
     response = await client.get("/")
 
     assert response.status_code == 200
-    assert 'id="app"' in response.text
-    assert "location" not in response.headers, "根路径不应再返回跳转"
+    assert response.headers["content-type"].startswith("application/json")
+    assert response.json()["code"] == "API_ONLY"
+    assert "<html" not in response.text
 
 
-async def test_unknown_page_serves_shell_for_client_side_404(client):
-    """未知页面路径返回壳（200），由 Vue Router 的 catch-all 渲染 NotFoundView。"""
+async def test_unknown_page_returns_json_without_leaks(client):
+    """未知路径返回 404 JSON，且不泄露 traceback / 内部栈信息。"""
     response = await client.get("/this-page-does-not-exist")
 
-    assert response.status_code == 200
-    assert 'id="app"' in response.text
+    assert response.status_code == 404
+    payload = response.json()
+    assert payload["code"] == "NOT_FOUND"
     for leaked in ("Traceback", "sqlalchemy", "ZeroDivisionError"):
         assert leaked not in response.text
-
-
-async def test_static_css_served(client):
-    """静态资源挂载生效（tokens.css 是唯一允许写 HEX 的文件）。"""
-    response = await client.get("/static/css/tokens.css")
-
-    assert response.status_code == 200
-    assert "#" in response.text
 
 
 async def test_thumb_requires_login_returns_401_json(client):
@@ -56,11 +50,3 @@ async def test_thumb_requires_login_returns_401_json(client):
     assert response.status_code == 401
     assert response.headers["content-type"].startswith("application/json")
     assert response.json()["code"] == "UNAUTHORIZED"
-
-
-async def test_favicon_redirects_to_svg(client):
-    """favicon 仍由后端 302 到静态 SVG（浏览器自动请求，不能落到 SPA 壳）。"""
-    response = await client.get("/favicon.ico")
-
-    assert response.status_code == 302
-    assert response.headers["location"] == "/static/img/favicon.svg"

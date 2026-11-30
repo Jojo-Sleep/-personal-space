@@ -13,6 +13,7 @@ import Badge from '@/components/Badge.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import FileRow from '@/components/FileRow.vue'
 import Icon from '@/components/Icon.vue'
+import NewSpaceModal from '@/components/NewSpaceModal.vue'
 import SkeletonBlock from '@/components/SkeletonBlock.vue'
 import * as miscApi from '@/api/misc'
 import { useAuthStore } from '@/stores/auth'
@@ -25,6 +26,8 @@ const toast = useToastStore()
 const ui = useUiStore()
 
 const loading = ref(true)
+/** 新建共享空间弹窗开关（R1：接真实组件，不再走 ui.openPlaceholder 占位层）。 */
+const newSpaceOpen = ref(false)
 const data = ref({
   greeting: '',
   display_name: '',
@@ -88,6 +91,21 @@ function openNote(id) {
   router.push(`/notes?note=${id}`)
 }
 
+/**
+ * 新建共享空间成功：关弹窗并跳到新空间详情。
+ *
+ * 成功提示由 `NewSpaceModal.vue:59` 自己 `toast.success` 发出，这里**不再重复**，
+ * 否则用户会看到两条一模一样的 toast；`/spaces` 页也只在父组件里做跳转。
+ * 跳转用 `router.push` 而不是 `window.location.assign`：首页不该整页刷新。
+ * @param {{space_id: number, name: string}} data 新建结果
+ */
+function onSpaceCreated(data) {
+  newSpaceOpen.value = false
+  const spaceId = data ? data.space_id : null
+  if (!spaceId) return
+  router.push(`/spaces/${spaceId}`)
+}
+
 onMounted(() => {
   ui.setCrumbs([
     { name: '我的空间', href: '/space' },
@@ -129,7 +147,7 @@ onMounted(() => {
         <button
           type="button"
           class="btn btn--ghost"
-          @click="ui.openPlaceholder('新建共享空间', '团队目录与邀请邮件服务')"
+          @click="newSpaceOpen = true"
         >
           <Icon name="users" :size="16" />新建共享空间
         </button>
@@ -267,5 +285,11 @@ onMounted(() => {
       <Badge :text="auth.brand.demo_badge" tone="muted" />
       · 演示时钟 {{ auth.brand.demo_anchor }}
     </p>
+
+    <NewSpaceModal
+      :open="newSpaceOpen"
+      @close="newSpaceOpen = false"
+      @created="onSpaceCreated"
+    />
   </div>
 </template>

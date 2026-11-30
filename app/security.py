@@ -1,12 +1,10 @@
-"""横切安全工具：argon2 密码哈希、会话令牌签名/验签、Cookie 读写、同源校验与限流计数。"""
+"""横切安全工具：argon2 密码哈希、会话令牌签名/验签、Cookie 写入/清除、同源校验。"""
 
 from __future__ import annotations
 
 import hmac
 import math
 import secrets
-import time
-from typing import Any
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerifyMismatchError
@@ -19,9 +17,6 @@ from app.config import settings
 # argon2id，默认参数（PRD 要求强哈希）
 _hasher = PasswordHasher()
 _serializer = URLSafeTimedSerializer(settings.SECRET_KEY, salt="zhispace.session")
-
-# 进程内失败计数（权威计数仍在 login_log 表，这里只做快速判断）
-_attempts: dict[str, list[float]] = {}
 
 
 def hash_password(raw: str) -> str:
@@ -37,14 +32,6 @@ def verify_password(raw: str, hashed: str) -> bool:
         return _hasher.verify(hashed, raw)
     except (VerifyMismatchError, InvalidHashError, ValueError):
         return False
-
-
-def password_needs_rehash(hashed: str) -> bool:
-    """判断哈希参数是否需要升级。"""
-    try:
-        return _hasher.check_needs_rehash(hashed)
-    except (InvalidHashError, ValueError):
-        return True
 
 
 def new_session_id() -> str:
@@ -67,11 +54,6 @@ def unsign_token(token: str, max_age_seconds: int | None = None) -> str | None:
         return str(_serializer.loads(token, max_age=max_age_seconds))
     except (BadSignature, SignatureExpired, ValueError):
         return None
-
-
-def read_cookie(request: Request, name: str) -> str | None:
-    """读取请求 Cookie。"""
-    return request.cookies.get(name)
 
 
 def set_cookie(
@@ -120,43 +102,6 @@ def safe_compare(left: str, right: str) -> bool:
     return hmac.compare_digest((left or "").encode(), (right or "").encode())
 
 
-def failure_delay_ms(failures: int) -> int:
-    """渐进延迟：每次失败 +200ms，上限 1500ms。"""
-    return int(min(200 * max(failures, 0), 1500))
-
-
-def retry_after_seconds(failures: int, cap: int = 5) -> int:
-    """达到失败上限后的冷却秒数（PRD 要求按钮置灰 3 秒）。"""
-    return 3 if failures >= cap else 0
-
-
-def attempt_key(*parts: str) -> str:
-    """拼装限流键。"""
-    return ":".join(part or "-" for part in parts)
-
-
-def attempts_count(key: str, window_seconds: int = 900) -> int:
-    """统计窗口内尝试次数。"""
-    now = time.monotonic()
-    bucket = [ts for ts in _attempts.get(key, []) if now - ts <= window_seconds]
-    _attempts[key] = bucket
-    return len(bucket)
-
-
-def attempts_hit(key: str) -> int:
-    """记一次尝试并返回窗口内累计次数。"""
-    now = time.monotonic()
-    bucket = [ts for ts in _attempts.get(key, []) if now - ts <= 900]
-    bucket.append(now)
-    _attempts[key] = bucket
-    return len(bucket)
-
-
-def attempts_reset(key: str) -> None:
-    """清空某个键的尝试计数。"""
-    _attempts.pop(key, None)
-
-
 def humanize_bytes(num: int) -> str:
     """把字节数转成 1.2 GB / 480 KB 这类展示文本（元数据，等宽字体使用）。"""
     if num is None:
@@ -181,21 +126,13 @@ def pct(used: int, total: int) -> int:
 __all__ = [
     "hash_password",
     "verify_password",
-    "password_needs_rehash",
     "new_session_id",
     "sign_token",
     "unsign_token",
-    "read_cookie",
     "set_cookie",
     "clear_cookie",
     "same_origin",
     "safe_compare",
-    "failure_delay_ms",
-    "retry_after_seconds",
-    "attempt_key",
-    "attempts_count",
-    "attempts_hit",
-    "attempts_reset",
     "humanize_bytes",
     "pct",
 ]

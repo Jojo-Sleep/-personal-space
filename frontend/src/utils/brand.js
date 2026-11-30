@@ -7,9 +7,9 @@
 
 /** 品牌兜底（与 app/config.py 保持一致）。 */
 export const BRAND_FALLBACK = Object.freeze({
-  app_name: '知远空间',
-  app_name_login: '纸间',
-  app_name_admin: '纸间 · 管理后台',
+  app_name: '共享空间',
+  app_name_login: '共享空间',
+  app_name_admin: '共享空间 · 管理后台',
   app_tagline: '文件、笔记与共享空间，一个账号全部打通。',
   icp_text: '京ICP备00000000号-1',
   version: '1.0.0',

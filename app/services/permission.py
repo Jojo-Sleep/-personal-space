@@ -16,10 +16,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.errors import ForbiddenError, NotFoundError
 from app.models.admin import ADMIN_AUDITOR, ADMIN_GROUP, ADMIN_SUPER, AdminUser
-from app.models.file import OWNER_SPACE, OWNER_USER, FileNode
+from app.models.file import OWNER_SPACE, OWNER_USER, FileNode, QuotaUsage
 from app.models.space import (
     ALL_ACTIONS,
     ROLE_OWNER,
+    ROLE_ADMIN,
+    ROLE_EDITOR,
+    ROLE_VIEWER,
     DELETE,
     DOWNLOAD,
     EDIT,
@@ -107,12 +110,6 @@ def can(mask: int, action: int) -> bool:
     return bool(mask & action)
 
 
-def mask_label(mask: int) -> str:
-    """掩码 → 中文动作列表（调试/提示用）。"""
-    names = [label for bit, label in sorted(ACTION_NAMES.items()) if mask & bit]
-    return "、".join(names) if names else "无权限"
-
-
 async def space_member(
     db: AsyncSession, space_id: int, user_id: int | None
 ) -> MemberInfo | None:
@@ -180,11 +177,6 @@ async def effective_mask(db: AsyncSession, node: FileNode, user: User | None) ->
             return NO_ACCESS
         return await acl_narrow(db, node.owner_id, node.id, info.role, user.id)
     return NO_ACCESS
-
-
-async def node_mask(db: AsyncSession, node: FileNode, user: User | None) -> int:
-    """等价于 `effective_mask`，语义别名。"""
-    return await effective_mask(db, node, user)
 
 
 async def require_node(
@@ -262,12 +254,10 @@ __all__ = [
     "ADMIN_ROLE_LABELS",
     "MemberInfo",
     "can",
-    "mask_label",
     "space_member",
     "space_role",
     "acl_narrow",
     "effective_mask",
-    "node_mask",
     "require_node",
     "require_readable_node",
     "require_space",
@@ -275,6 +265,10 @@ __all__ = [
     "admin_caps",
     "assert_admin",
     "can_write",
+    "add_member",
+    "can_grant_role",
+    "ROLE_RANK",
+    "INVITABLE_ROLES",
     "VIEW",
     "DOWNLOAD",
     "UPLOAD",
@@ -410,6 +404,78 @@ async def remove_member(
     return count
 
 
+# ---------------------------------------------------------------------------
+# B07b：邀请加入（角色高低 + 幂等加成员）
+# ---------------------------------------------------------------------------
+
+# 角色高低：邀请链接的目标角色不能高于创建链接的人，防止 editor 邀出 admin。
+ROLE_RANK: dict[str, int] = {
+    ROLE_VIEWER: 1,
+    ROLE_EDITOR: 2,
+    ROLE_ADMIN: 3,
+    ROLE_OWNER: 4,
+}
+
+# 邀请可以授予的角色（owner 只能通过"转让所有权"获得，不开放邀请）
+INVITABLE_ROLES = (ROLE_VIEWER, ROLE_EDITOR, ROLE_ADMIN)
+
+
+def can_grant_role(actor_role: str, target_role: str) -> bool:
+    """邀请人能否授予目标角色：必须可邀请、且不高于自己的角色。"""
+    if target_role not in INVITABLE_ROLES:
+        return False
+    return ROLE_RANK.get(target_role, 99) <= ROLE_RANK.get(actor_role, 0)
+
+
+async def add_member(
+    db: AsyncSession,
+    *,
+    space_id: int,
+    user_id: int,
+    role: str,
+    invited_by: int | None = None,
+    commit: bool = True,
+) -> tuple[SpaceMember, bool]:
+    """把用户加入空间，返回 `(成员行, 是否本次新增)`。
+
+    幂等：已经是成员就原样返回、**不降级也不升级**已有角色，
+    这样"点两次邀请链接"不会把 admin 变成 viewer。
+    """
+    from app.db.base import app_time
+
+    result = await db.execute(
+        select(SpaceMember).where(
+            SpaceMember.space_id == space_id, SpaceMember.user_id == user_id
+        )
+    )
+    member = result.scalar_one_or_none()
+    if member is not None:
+        return member, False
+
+    member = SpaceMember(
+        space_id=space_id,
+        user_id=user_id,
+        role=role if role in INVITABLE_ROLES else ROLE_VIEWER,
+        is_shadow=False,
+        invited_by=invited_by,
+        joined_at=app_time(),
+    )
+    db.add(member)
+    await db.flush()
+
+    rows = await db.execute(
+        select(SpaceMember).where(SpaceMember.space_id == space_id)
+    )
+    count = len(list(rows.scalars().all()))
+    space = await db.get(Space, space_id)
+    if space is not None:
+        space.member_count = count
+    await db.flush()
+    if commit:
+        await db.commit()
+    return member, True
+
+
 async def create_space(
     db: AsyncSession,
     *,
@@ -446,6 +512,20 @@ async def create_space(
             is_shadow=False,
             invited_by=owner_id,
             joined_at=app_time(),
+        )
+    )
+    # 配额账本必须同步建行，否则新空间的用量水位读不到容量，
+    # `quota.ensure_capacity()` 的上限判定会失效（种子数据是每个空间都建了行的）。
+    db.add(
+        QuotaUsage(
+            owner_type=OWNER_SPACE,
+            owner_id=space.id,
+            used_bytes=0,
+            trash_bytes=0,
+            file_count=0,
+            folder_count=0,
+            capacity_bytes=space.quota_bytes,
+            reconciled_at=app_time(),
         )
     )
     await db.flush()

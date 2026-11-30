@@ -17,7 +17,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.db.base import Base, CreatedMixin, TimestampMixin
+from app.db.base import Base, TimestampMixin
 
 OWNER_USER = "user"
 OWNER_SPACE = "space"

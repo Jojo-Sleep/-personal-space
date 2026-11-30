@@ -3,7 +3,7 @@
 约定：
 - 模板零查询，页面所需的一切都由本模块一次聚合返回（`overview()`）。
 - 「现在」一律走 `app_time()`，日期行与问候语才不会漂移。
-- `cache_get/set/incr/delete` 是架构 §1.3 里 Redis 的替身（dict + 到期时间戳 + LRU）。
+- `cache_get/incr/delete` 是架构 §1.3 里 Redis 的替身（dict + 到期时间戳 + LRU）。
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.base import app_time, smart_time, to_local
 from app.models.note import Note, Todo
 from app.models.ops import ActivityLog, StatSnapshot
-from app.models.space import SPACE_STATUS_ACTIVE, Space
+from app.models.space import SPACE_STATUS_ACTIVE, Space, SpaceMember
 from app.models.user import User
 from app.services import file as filesvc
 from app.services import note as notesvc
@@ -86,11 +86,6 @@ cache = TTLCache()
 def cache_get(key: str, default: Any = None) -> Any:
     """读缓存。"""
     return cache.get(key, default)
-
-
-def cache_set(key: str, value: Any, ttl: int = 60) -> None:
-    """写缓存。"""
-    cache.set(key, value, ttl)
 
 
 def cache_incr(key: str, ttl: int = 900) -> int:
@@ -189,12 +184,6 @@ def greeting_for(hour: int | None = None) -> str:
     return "晚上好"
 
 
-def weekday_label(moment=None) -> str:
-    """中文星期（2026-10-18 → 周日），按本地时区判定。"""
-    value = to_local(moment or app_time())
-    return WEEKDAYS[value.weekday()]
-
-
 def date_line(todo_done: int, moment=None) -> str:
     """D1 副行：`2026-10-18 · 周日 · 今天有 3 项待办`。"""
     value = to_local(moment or app_time())
@@ -217,23 +206,36 @@ def fmt_num(value: int) -> str:
 
 
 async def count_spaces(db: AsyncSession, user_id: int) -> int:
-    """共享空间数量（D1 统计卡「共享空间 4 个」）。
+    """**我参与的空间数量**（D1 统计卡「共享空间 N 个」）。
 
-    演示口径：**组织内可见的活跃空间总数**（侧栏切换卡同样列出这 4 个），
-    与 PRD §7.2「4 个空间」和 §6.3「点开下拉，列 4 个空间」一致。
-    若后续改为严格 membership 口径，只改这里与 `spaces_of_user` 即可。
+    口径与 `spaces_of_user` **完全一致**：有 `space_member` 行才算（owner/admin/
+    editor/viewer 都算），且空间处于活跃态。两者必须同步修改——首页统计卡、
+    `/spaces` 页「共 N 个空间」、侧栏空间列表共用这一个口径，历史上这里漏了
+    `user_id` 过滤（返回全库空间数），导致首页显示 4、列表显示 2。
+
+    这里用 COUNT 聚合而非 `len(await spaces_of_user(...))`：只需要数字时不必把
+    `Space` 实例整行取回。`space_member` 上有 `uq_space_member (space_id, user_id)`
+    唯一约束，故无需 DISTINCT。
     """
     total = await db.execute(
-        select(func.count()).select_from(Space).where(Space.status == SPACE_STATUS_ACTIVE)
+        select(func.count())
+        .select_from(Space)
+        .join(SpaceMember, SpaceMember.space_id == Space.id)
+        .where(SpaceMember.user_id == user_id, Space.status == SPACE_STATUS_ACTIVE)
     )
     return int(total.scalar_one() or 0)
 
 
 async def spaces_of_user(db: AsyncSession, user_id: int) -> list[Space]:
-    """侧栏切换卡列出的空间（演示口径：全部活跃空间，共 4 个）。"""
+    """**我参与的空间**：有 `space_member` 行才算（owner/admin/editor/viewer 都算）。
+
+    改口径前这里是「全部活跃空间」，非成员也能在侧栏和列表里看到别人家的空间，
+    点进去才提示"你还不是成员"——那是演示占位，不是产品行为。
+    """
     result = await db.execute(
         select(Space)
-        .where(Space.status == SPACE_STATUS_ACTIVE)
+        .join(SpaceMember, SpaceMember.space_id == Space.id)
+        .where(SpaceMember.user_id == user_id, Space.status == SPACE_STATUS_ACTIVE)
         .order_by(Space.id)
     )
     return list(result.scalars().all())
@@ -413,31 +415,18 @@ async def overview(db: AsyncSession, user: User) -> Dashboard:
     )
 
 
-async def note_total(db: AsyncSession, user_id: int) -> int:
-    """笔记总数（B04 之外的页面也可能用到）。"""
-    return await notesvc.count_notes(db, user_id)
-
-
-def clear_cache() -> None:
-    """清空进程内缓存（测试用）。"""
-    cache.clear()
-
-
 __all__ = [
     "TTLCache",
     "cache",
     "cache_get",
-    "cache_set",
     "cache_incr",
     "cache_delete",
-    "clear_cache",
     "StatCard",
     "ActivityItem",
     "NoteItem",
     "RecentItem",
     "Dashboard",
     "greeting_for",
-    "weekday_label",
     "date_line",
     "demo_badge",
     "fmt_num",
@@ -450,7 +439,6 @@ __all__ = [
     "snapshots",
     "snapshot_value",
     "overview",
-    "note_total",
 ]
 
 

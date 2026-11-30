@@ -8,6 +8,11 @@
  *
  * 行内「···」打开账号抽屉：详情来自 `/api/admin/users/{id}/detail`，
  * 四个写操作（改配额 / 禁用启用 / 踢下线 / 重置密码）都走既有接口，只读角色全部 disabled。
+ *
+ * 页头「新建用户」打开表单弹窗（`POST /api/admin/users`）：关闭演示种子
+ * （`PS_SEED_DEMO_DATA=false`）的生产空库里，这是唯一的建号入口。
+ * 校验以**后端为准**：重复用户名/邮箱回 409、字段不合法回 422，
+ * 这里只做一次"别让用户白等一趟网络"的粗筛，错误统一显示在弹窗内的 `.field__error`。
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -52,6 +57,31 @@ const filterKey = computed(() => (typeof route.query.filter === 'string' ? route
 const detail = ref({ open: false, userId: null, loading: false, user: null, error: '' })
 const quotaInput = ref('')
 const resetResult = ref('')
+
+/** 新建用户弹窗：表单状态与错误提示（错误只显示在弹窗内，不弹 toast）。 */
+const create = ref({ open: false, saving: false, error: '' })
+
+/** 新建用户表单初值：配额 20 GB 与 `User.quota_bytes` 的默认值一致。 */
+function emptyForm() {
+  return {
+    username: '',
+    email: '',
+    display_name: '',
+    password: '',
+    quota_gb: 20,
+    group_name: '',
+  }
+}
+
+const form = ref(emptyForm())
+
+/** 与后端 `adminsvc.USERNAME_PATTERN` 同一条规则（3–32 位字母 / 数字 / 下划线）。 */
+const USERNAME_PATTERN = /^[A-Za-z0-9_]{3,32}$/
+/** 与后端 `adminsvc.EMAIL_PATTERN` 同一条规则。 */
+const EMAIL_PATTERN = /^[^@\s]+@[^@\s]+\.[^@\s]+$/
+const PASSWORD_MIN_LENGTH = 8
+const QUOTA_MIN_GB = 1
+const QUOTA_MAX_GB = 1024
 
 const subLine = computed(() => {
   const summary = data.value.summary || {}
@@ -110,10 +140,68 @@ function adjustDefaultQuota() {
   ui.openPlaceholder('调整默认配额', '组织套餐与计费中心')
 }
 
-/** 新建用户（占位）。 */
-function createUser() {
+/** 打开「新建用户」弹窗（每次打开都重置表单与上次的错误）。 */
+function openCreateUser() {
   if (!auth.canWrite) return
-  ui.openPlaceholder('新建用户', '企业目录同步与邀请服务')
+  form.value = emptyForm()
+  create.value = { open: true, saving: false, error: '' }
+}
+
+/** 关闭弹窗（保存中不允许关闭，避免请求回来时找不到落点）。 */
+function closeCreateUser() {
+  if (create.value.saving) return
+  create.value = { open: false, saving: false, error: '' }
+}
+
+/**
+ * 提交新建用户。
+ *
+ * 前端只做与后端同规则的粗筛（省一次网络往返），权威判定仍在
+ * `POST /api/admin/users`：重复用户名/邮箱 409、字段不合法 422，
+ * 拿到的 `error.message` 直接显示在弹窗内的红字里。
+ */
+async function submitCreateUser() {
+  if (!auth.canWrite || create.value.saving) return
+  const username = form.value.username.trim()
+  const email = form.value.email.trim()
+  const displayName = form.value.display_name.trim()
+  const password = String(form.value.password || '')
+  const groupName = form.value.group_name.trim()
+  const quotaGb = Number(form.value.quota_gb)
+
+  let problem = ''
+  if (!USERNAME_PATTERN.test(username)) {
+    problem = '用户名需为 3–32 位字母、数字或下划线'
+  } else if (!EMAIL_PATTERN.test(email)) {
+    problem = '邮箱格式不正确'
+  } else if (!displayName || displayName.length > 64) {
+    problem = '请填写 1–64 字的展示名称'
+  } else if (password.length < PASSWORD_MIN_LENGTH) {
+    problem = `密码至少 ${PASSWORD_MIN_LENGTH} 位`
+  } else if (!Number.isFinite(quotaGb) || quotaGb < QUOTA_MIN_GB || quotaGb > QUOTA_MAX_GB) {
+    problem = `配额需在 ${QUOTA_MIN_GB}–${QUOTA_MAX_GB} GB 之间`
+  }
+  if (problem) {
+    create.value = { ...create.value, error: problem }
+    return
+  }
+
+  create.value = { ...create.value, saving: true, error: '' }
+  try {
+    const result = await adminApi.createUser({
+      username,
+      email,
+      display_name: displayName,
+      password,
+      quota_gb: quotaGb,
+      group_name: groupName,
+    })
+    toast.success(`账号「${result.user.display_name}」已创建，初始配额 0 B / ${result.user.quota_gb} GB`)
+    create.value = { open: false, saving: false, error: '' }
+    await load()
+  } catch (error) {
+    create.value = { ...create.value, saving: false, error: error.message || '创建失败，请稍后重试' }
+  }
 }
 
 /**
@@ -222,7 +310,7 @@ onMounted(() => {
           class="btn btn--primary"
           :disabled="!auth.canWrite"
           :title="auth.canWrite ? '' : '只读角色不可新建用户'"
-          @click="createUser"
+          @click="openCreateUser"
         >
           新建用户
         </button>
@@ -335,6 +423,105 @@ onMounted(() => {
         </div>
       </section>
     </template>
+
+    <Modal
+      :open="create.open"
+      title="新建用户"
+      ok-label="创建"
+      :ok-disabled="create.saving"
+      @close="closeCreateUser"
+      @ok="submitCreateUser"
+    >
+      <label class="field">
+        <span class="field__label">用户名</span>
+        <span class="field__row">
+          <input
+            v-model="form.username"
+            class="field__input"
+            type="text"
+            maxlength="32"
+            autocomplete="off"
+            placeholder="3–32 位字母、数字或下划线"
+          />
+        </span>
+        <span class="field__hint">用于登录，建好后不可修改</span>
+      </label>
+
+      <label class="field">
+        <span class="field__label">邮箱</span>
+        <span class="field__row">
+          <input
+            v-model="form.email"
+            class="field__input"
+            type="email"
+            maxlength="160"
+            autocomplete="off"
+            placeholder="name@example.com"
+          />
+        </span>
+        <span class="field__hint">登录账号，全站唯一</span>
+      </label>
+
+      <label class="field">
+        <span class="field__label">展示名称</span>
+        <span class="field__row">
+          <input
+            v-model="form.display_name"
+            class="field__input"
+            type="text"
+            maxlength="64"
+            autocomplete="off"
+            placeholder="例如：设计组 · 林知远"
+          />
+        </span>
+      </label>
+
+      <label class="field">
+        <span class="field__label">初始密码</span>
+        <span class="field__row">
+          <input
+            v-model="form.password"
+            class="field__input"
+            type="password"
+            maxlength="128"
+            autocomplete="new-password"
+            placeholder="至少 8 位"
+          />
+        </span>
+        <span class="field__hint">请线下转告使用者，登录后可自行修改</span>
+      </label>
+
+      <label class="field">
+        <span class="field__label">配额（GB）</span>
+        <span class="field__row">
+          <input
+            v-model.number="form.quota_gb"
+            class="field__input"
+            type="number"
+            min="1"
+            max="1024"
+            step="1"
+          />
+        </span>
+        <span class="field__hint">1–1024 GB，新账号初始用量 0 B</span>
+      </label>
+
+      <label class="field">
+        <span class="field__label">所属组（可选）</span>
+        <span class="field__row">
+          <input
+            v-model="form.group_name"
+            class="field__input"
+            type="text"
+            maxlength="64"
+            autocomplete="off"
+            placeholder="例如：设计共建"
+          />
+        </span>
+      </label>
+
+      <p v-if="create.error" class="field__error" role="alert">{{ create.error }}</p>
+    </Modal>
 
     <Modal
       :open="detail.open"

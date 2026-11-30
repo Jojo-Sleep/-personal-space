@@ -7,10 +7,12 @@
  * - 达到失败上限返回 **429 `RATE_LIMITED`**（`ApiError.code`），按钮置灰倒计时；
  * - 登录成功后按 `next` 或角色首页（`admin ? /admin : /space`）跳转。
  */
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import Icon from '@/components/Icon.vue'
+import AppLogo from '@/components/AppLogo.vue'
+import RegisterModal from '@/components/RegisterModal.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
 
@@ -27,12 +29,13 @@ const submitting = ref(false)
 const errorText = ref('')
 const remaining = ref(0)
 const lockSeconds = ref(0)
+/** 「免费注册」弹窗（已换成真实注册流程，不再是占位说明层）。 */
+const registerOpen = ref(false)
 
 let lockTimer = null
 
 const brand = computed(() => auth.brand)
 const demoHint = computed(() => `演示账号：lin@zhiyuan.dev / ${brand.value.demo_password}`)
-const notice = computed(() => (route.query.logout ? '已安全退出，可以重新登录' : ''))
 const nextTarget = computed(() => (typeof route.query.next === 'string' ? route.query.next : ''))
 const locking = computed(() => lockSeconds.value > 0)
 
@@ -98,11 +101,6 @@ function placeholder(feature, dep) {
   ui.openPlaceholder(feature, dep)
 }
 
-onMounted(() => {
-  // 演示环境预填邮箱，减少一次输入（密码仍需手输，避免"点一下就登录"的错觉）
-  if (!email.value) email.value = 'lin@zhiyuan.dev'
-})
-
 onBeforeUnmount(() => {
   window.clearInterval(lockTimer)
 })
@@ -112,7 +110,7 @@ onBeforeUnmount(() => {
   <div class="login-shell">
     <aside class="login-brand" aria-label="产品介绍">
       <div class="login-brand__logo">
-        <span class="login-brand__mark" aria-hidden="true"></span>
+        <AppLogo class="login-brand__mark" />
         <span class="login-brand__name">{{ brand.app_name_login }}</span>
       </div>
 
@@ -140,7 +138,7 @@ onBeforeUnmount(() => {
           <button
             type="button"
             class="login-form__register"
-            @click="placeholder('免费注册', '短信/邮箱验证与账号开通服务')"
+            @click="registerOpen = true"
           >
             还没有账号？免费注册
           </button>
@@ -149,24 +147,13 @@ onBeforeUnmount(() => {
         <div v-if="errorText" class="flash-bar flash-bar--warn login-alert" role="alert">
           <span class="flash-bar__text">{{ errorText }}</span>
         </div>
-        <p v-if="notice" class="login-notice meta">{{ notice }}</p>
         <p v-if="locking" class="login-notice meta">
           人机验证已启用，{{ lockSeconds }} 秒后可再次尝试
         </p>
 
-        <button
-          type="button"
-          class="btn btn--primary btn--block login-passkey"
-          @click="placeholder('Passkey 登录', '系统生物识别与 FIDO2 凭据服务')"
-        >
-          <Icon name="key" :size="18" /><span>使用 Passkey 登录</span>
-        </button>
-
-        <div class="login-divider"><span>或使用邮箱密码</span></div>
-
         <form class="login-fields" novalidate @submit.prevent="onSubmit">
           <label class="field">
-            <span class="field__label">邮箱或用户名</span>
+            <span class="field__label">邮箱或登录名</span>
             <span class="field__row">
               <Icon name="mail" :size="16" />
               <input
@@ -174,7 +161,7 @@ onBeforeUnmount(() => {
                 class="field__input"
                 type="text"
                 name="email"
-                placeholder="lin@zhiyuan.dev"
+                placeholder="you@example.com"
                 autocomplete="username"
                 inputmode="email"
                 required
@@ -235,14 +222,6 @@ onBeforeUnmount(() => {
           </div>
         </form>
 
-        <button
-          type="button"
-          class="btn btn--ghost btn--block login-sso"
-          @click="placeholder('企业 SSO 登录', '企业 IdP 与 SAML/OIDC 网关')"
-        >
-          使用企业 SSO 登录
-        </button>
-
         <div class="login-security">
           <p class="login-security__line">
             <Icon name="shield" :size="14" /><span>连接已加密 · TLS 1.3</span>
@@ -251,5 +230,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </section>
+
+    <RegisterModal :open="registerOpen" @close="registerOpen = false" />
   </div>
 </template>

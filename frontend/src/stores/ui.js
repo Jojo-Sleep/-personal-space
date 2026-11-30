@@ -1,8 +1,10 @@
 /**
- * UI 状态：抽屉 / 弹层 / 确认框 / 搜索 / 移动导航 / 占位说明层。
+ * UI 状态：确认框 / 搜索 / 占位说明层 / 面包屑。
  *
- * Esc 关闭顺序：modal → drawer → search（见 App.vue 的全局按键处理）。
- * 抽屉与弹层打开时锁 body 滚动，关闭时恢复。
+ * 说明：各弹窗（新建、重命名、邀请…）的开关由组件自己的 `open` prop 管，
+ * 没有"全局弹层管理器"——所以这里只有占位说明层与确认框需要锁 body 滚动。
+ *
+ * Esc 关闭顺序：placeholder → confirm → search（见 App.vue 的全局按键处理）。
  */
 
 import { defineStore } from 'pinia'
@@ -15,16 +17,10 @@ let previousOverflow = ''
 
 export const useUiStore = defineStore('ui', {
   state: () => ({
-    /** @type {{open: boolean, nodeId: number|null}} 文件详情抽屉 */
-    drawer: { open: false, nodeId: null },
-    /** @type {{kind: string|null, payload: object}} 弹层：new-folder / rename / share / quota / null */
-    modal: { kind: null, payload: {} },
     /** @type {{pending: object|null}} 全局确认框 */
     confirm: { pending: null },
     /** 顶栏搜索面板是否展开。 */
     searchOpen: false,
-    /** 移动端导航抽屉是否展开。 */
-    mobileNav: false,
     /** @type {{open: boolean, feature: string, dep: string, message: string}} 占位说明层 */
     placeholder: { open: false, feature: '', dep: '', message: '' },
     /**
@@ -35,16 +31,7 @@ export const useUiStore = defineStore('ui', {
      * @type {Array<{name: string, href: string}>}
      */
     crumbs: [],
-    /** 页面级 loading（视图首屏取数）。 */
-    pageLoading: false,
   }),
-
-  getters: {
-    /** 抽屉是否打开。 */
-    hasDrawer: (state) => state.drawer.open,
-    /** 是否有弹层打开。 */
-    hasModal: (state) => state.modal.kind !== null,
-  },
 
   actions: {
     /** 锁 body 滚动。 */
@@ -56,37 +43,6 @@ export const useUiStore = defineStore('ui', {
     /** 恢复 body 滚动。 */
     unlockScroll() {
       document.body.style.overflow = previousOverflow || ''
-    },
-
-    /**
-     * 打开文件详情抽屉。
-     * @param {number} nodeId 节点 id
-     */
-    openDrawer(nodeId) {
-      this.drawer = { open: true, nodeId: Number(nodeId) }
-      this.lockScroll()
-    },
-
-    /** 关闭抽屉。 */
-    closeDrawer() {
-      this.drawer = { open: false, nodeId: null }
-      if (!this.modal.kind && !this.placeholder.open) this.unlockScroll()
-    },
-
-    /**
-     * 打开弹层。
-     * @param {string} kind 弹层类型
-     * @param {object} [payload] 附加数据
-     */
-    openModal(kind, payload = {}) {
-      this.modal = { kind, payload }
-      this.lockScroll()
-    },
-
-    /** 关闭弹层。 */
-    closeModal() {
-      this.modal = { kind: null, payload: {} }
-      if (!this.drawer.open && !this.placeholder.open) this.unlockScroll()
     },
 
     /**
@@ -108,7 +64,7 @@ export const useUiStore = defineStore('ui', {
     settleConfirm(accepted) {
       const pending = this.confirm.pending
       this.confirm.pending = null
-      if (!this.drawer.open && !this.modal.kind && !this.placeholder.open) this.unlockScroll()
+      if (!this.placeholder.open) this.unlockScroll()
       if (!pending) return
       if (accepted && typeof pending.onOk === 'function') pending.onOk()
       pending.resolve(accepted)
@@ -138,15 +94,7 @@ export const useUiStore = defineStore('ui', {
     /** 关闭占位说明层。 */
     closePlaceholder() {
       this.placeholder = { open: false, feature: '', dep: '', message: '' }
-      if (!this.drawer.open && !this.modal.kind) this.unlockScroll()
-    },
-
-    /**
-     * 设置页面 loading。
-     * @param {boolean} value 是否加载中
-     */
-    setPageLoading(value) {
-      this.pageLoading = Boolean(value)
+      this.unlockScroll()
     },
 
     /**
@@ -158,7 +106,7 @@ export const useUiStore = defineStore('ui', {
     },
 
     /**
-     * Esc 的统一关闭顺序：modal → drawer → search。
+     * Esc 的统一关闭顺序：placeholder → confirm → search。
      * @returns {boolean} 是否消费了这次按键
      */
     handleEscape() {
@@ -166,16 +114,8 @@ export const useUiStore = defineStore('ui', {
         this.closePlaceholder()
         return true
       }
-      if (this.modal.kind) {
-        this.closeModal()
-        return true
-      }
       if (this.confirm.pending) {
         this.settleConfirm(false)
-        return true
-      }
-      if (this.drawer.open) {
-        this.closeDrawer()
         return true
       }
       if (this.searchOpen) {
@@ -186,5 +126,3 @@ export const useUiStore = defineStore('ui', {
     },
   },
 })
-
-export default useUiStore

@@ -1,8 +1,7 @@
 /**
  * 路由表（16 条路径 + 1 条 catch-all）。
  *
- * `createWebHistory('/')` 固定 `'/'` —— 资源在 `/static/dist/`，路由在 `/`，
- * 两者**故意不一致**（见 docs/04-VUE-MIGRATION.md §6.5）。
+ * `createWebHistory('/')` 固定 `'/'`：前端独立部署在站点根下，产物与路由同源同前缀。
  */
 
 import { createRouter, createWebHistory } from 'vue-router'
@@ -19,6 +18,7 @@ import NotesView from '@/views/NotesView.vue'
 import SpacesView from '@/views/SpacesView.vue'
 import SpaceDetailView from '@/views/SpaceDetailView.vue'
 import ShareView from '@/views/ShareView.vue'
+import JoinView from '@/views/JoinView.vue'
 import AdminDashboardView from '@/views/AdminDashboardView.vue'
 import AdminUsersView from '@/views/AdminUsersView.vue'
 import AdminReviewView from '@/views/AdminReviewView.vue'
@@ -82,6 +82,8 @@ const routes = [
         path: 'spaces/:id(\\d+)',
         name: 'space-detail',
         component: SpaceDetailView,
+        // 详情页用 props 拿 id（组件内不再直接读 route.params）
+        props: true,
         meta: { requiresAuth: true, nav: 'spaces', title: '共享空间' },
       },
     ],
@@ -97,6 +99,20 @@ const routes = [
         name: 'share',
         component: ShareView,
         meta: { public: true, bare: true, title: '分享链接' },
+      },
+    ],
+  },
+
+  // 8b · 邀请加入（免登录可见；点加入时才要求登录）
+  {
+    path: '/join/:code',
+    component: PublicLayout,
+    children: [
+      {
+        path: '',
+        name: 'join',
+        component: JoinView,
+        meta: { public: true, bare: true, title: '邀请加入' },
       },
     ],
   },

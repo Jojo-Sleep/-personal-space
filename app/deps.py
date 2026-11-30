@@ -13,14 +13,12 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 
-from fastapi import Depends, HTTPException, Request
-from sqlalchemy import select
+from fastapi import Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.db.base import app_time
 from app.db.session import get_session
-from app.models.admin import AdminUser
 from app.models.user import User, UserSession
 from app.security import unsign_token
 

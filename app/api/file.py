@@ -6,20 +6,21 @@
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.db.base import app_time
 from app.deps import get_db
 from app.errors import NotFoundError, ValidationError
-from app.models.file import OWNER_SPACE, OWNER_USER, FileNode
+from app.models.file import OWNER_SPACE, OWNER_USER
 from app.models.ops import ACT_FILE_DELETE, ACT_FILE_RESTORE, ACT_FILE_UPLOAD
 from app.models.user import User
 from app.services import audit as auditsvc
 from app.services import file as filesvc
+from app.services import office as officesvc
 from app.services import permission as permsvc
 from app.services import quota as quotasvc
 from app.services import stats as statsvc
@@ -30,7 +31,41 @@ from app.api import api_user, json_err, json_ok  # noqa: E402
 
 router = APIRouter()
 
-FILE_TOO_LARGE = "FILE_TOO_LARGE"
+# 文本预览上限 64 KB（够看前几百行，又不会把 10 MB 日志塞进 JSON）
+PREVIEW_LIMIT = 64 * 1024
+
+# 可以按文本预览的 MIME（`text/*` 之外的白名单）
+TEXT_MIMES = frozenset(
+    {
+        "application/json",
+        "application/xml",
+        "application/javascript",
+        "application/x-yaml",
+        "application/yaml",
+        "application/sql",
+        "application/x-sh",
+        "image/svg+xml",  # SVG 只预览源码，绝不当图片或 HTML 内联
+    }
+)
+
+# 扩展名兜底（很多上传件的 MIME 是 application/octet-stream）
+TEXT_EXTS = frozenset(
+    {
+        "txt", "md", "markdown", "json", "csv", "log", "yml", "yaml", "toml",
+        "ini", "conf", "cfg", "py", "js", "ts", "vue", "css", "scss", "html",
+        "htm", "xml", "sql", "sh", "bat", "ps1", "java", "go", "rs", "c", "h",
+    }
+)
+
+
+def _is_text_like(node: Any) -> bool:
+    """是否按纯文本预览（MIME 优先，扩展名兜底）。"""
+    mime = (node.mime or "").lower()
+    if mime.startswith("text/"):
+        return True
+    if mime in TEXT_MIMES:
+        return True
+    return node.extension in TEXT_EXTS
 
 
 async def _payload(request: Request) -> dict[str, Any]:
@@ -218,14 +253,13 @@ async def list_files(
     return json_ok(payload)
 
 
-
 @router.get("/files/{node_id}")
 async def file_detail(
     node_id: int,
     user: User = Depends(api_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """抽屉全字段（含面包屑、共享标签、图片尺寸）。"""
+    """节点详情全字段（含面包屑、共享标签、图片尺寸），预览栏与查看窗口都用它。"""
     node = await permsvc.require_node(db, node_id, user, permsvc.VIEW)
     crumbs = await filesvc.breadcrumb(db, node)
     return json_ok(
@@ -254,7 +288,7 @@ async def file_detail(
 
 
 def _file_time(value) -> str:
-    """列表/抽屉统一时间口径。"""
+    """列表与详情统一时间口径。"""
     from app.db.base import file_time
 
     return file_time(value)
@@ -337,6 +371,73 @@ async def create_folder(
     return json_ok({"node_id": node.id, "name": node.name})
 
 
+@router.post("/files/doc")
+async def create_document(
+    request: Request,
+    user: User = Depends(api_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """新建在线文档（Word / Excel / PPT / 纯文本）。
+
+    ⚠️ 路由顺序敏感：本路由**必须**声明在 `POST /files/{node_id}` 之前，
+    否则 `/api/files/doc` 会被当成 `node_id="doc"` 匹配走重命名/移动，
+    返回 422（FastAPI 按注册顺序取第一个匹配的路由）。
+
+    `kind` 用白名单校验而不是交给 Pydantic：本项目其余接口统一走
+    `_payload()` + 手工校验，保持同一套错误码与文案。
+    """
+    body = await _payload(request)
+    owner_type = str(body.get("owner_type", OWNER_USER))
+    owner_id = body.get("owner_id")
+    parent_id = body.get("parent_id")
+    kind = str(body.get("kind") or "").strip().lower()
+    name = str(body.get("name") or "").strip()
+
+    if not officesvc.is_doc_kind(kind):
+        return json_err(
+            "VALIDATION_ERROR",
+            f"不支持的文档类型：{kind or '(空)'}，可选 {'/'.join(officesvc.DOC_KINDS)}",
+            422,
+        )
+
+    otype, oid = await _guard_owner(
+        db, user, owner_type, int(owner_id) if owner_id else None, permsvc.UPLOAD
+    )
+    pid = int(parent_id) if parent_id else None
+    await _guard_parent(db, user, pid, otype, oid, permsvc.UPLOAD)
+
+    node = await filesvc.create_document(
+        db,
+        owner_type=otype,
+        owner_id=oid,
+        parent_id=pid,
+        kind=kind,
+        name=name,
+        created_by=user.id,
+    )
+    await auditsvc.record_activity(
+        db,
+        actor_id=user.id,
+        actor_name=user.display_name,
+        action=ACT_FILE_UPLOAD,
+        target_type="file",
+        target_id=node.id,
+        title=f"新建了 {node.name}",
+        detail={"kind": kind, "owner": _owner_label(otype, oid, user)},
+        space_id=oid if otype == OWNER_SPACE else None,
+    )
+    return json_ok(
+        {
+            "node_id": node.id,
+            "name": node.name,
+            "kind": kind,
+            "size": int(node.size or 0),
+            "size_text": humanize_bytes(node.size),
+            "quota": await _quota_payload(db, otype, oid),
+        }
+    )
+
+
 @router.post("/files/{node_id}")
 async def modify_file(
     node_id: int,
@@ -357,6 +458,49 @@ async def modify_file(
     else:
         return json_err("VALIDATION_ERROR", "未知操作", 422)
     return json_ok({"ok": True})
+
+
+@router.post("/files/{node_id}/copy")
+async def copy_file(
+    node_id: int,
+    request: Request,
+    user: User = Depends(api_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """复制节点到指定目录（资源管理器里的「复制 + 粘贴」）。
+
+    权限是**两个方向的合取**：源节点要 `VIEW`（能看见才能复制），
+    目标目录要 `UPLOAD`（往这里写）。只在同一归属内复制——跨空间复制会让
+    「可见性」变成一条新的授权通道，属于共享/转移的范畴，不该由复制顺手完成。
+    """
+    node = await permsvc.require_node(db, node_id, user, permsvc.VIEW)
+    body = await _payload(request)
+    parent_id = body.get("parent_id")
+    pid = int(parent_id) if parent_id else None
+
+    await _guard_parent(db, user, pid, node.owner_type, node.owner_id, permsvc.UPLOAD)
+
+    copy = await filesvc.copy_node(db, node, parent_id=pid, created_by=user.id)
+    await auditsvc.record_activity(
+        db,
+        actor_id=user.id,
+        actor_name=user.display_name,
+        action=ACT_FILE_UPLOAD,
+        target_type="file",
+        target_id=copy.id,
+        title=f"复制了 {node.name}",
+        detail={"size": int(copy.size or 0), "owner": _owner_label(node.owner_type, node.owner_id, user)},
+        space_id=node.owner_id if node.owner_type == OWNER_SPACE else None,
+    )
+    return json_ok(
+        {
+            "node_id": copy.id,
+            "name": copy.name,
+            "size": int(copy.size or 0),
+            "size_text": humanize_bytes(copy.size),
+            "quota": await _quota_payload(db, node.owner_type, node.owner_id),
+        }
+    )
 
 
 @router.delete("/files/{node_id}")
@@ -440,6 +584,210 @@ async def empty_trash(
     return json_ok({"ok": True, "freed_bytes": freed, "quota": await _quota_payload(db, otype, oid)})
 
 
+@router.get("/files/{node_id}/preview")
+async def preview_file(
+    node_id: int,
+    user: User = Depends(api_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """文本类文件在线预览（空间页右栏用）。
+
+    - 只读前 **64 KB**，超出置 `truncated=true`；
+    - **必须按纯文本返回**（`text/plain`），前端用插值渲染：
+      若把内容当 HTML 渲染，用户上传的 SVG 会变成存储型 XSS；
+    - 种子里的假文件没有真实字节，返回与 `open_download` 同源的占位文本。
+    """
+    node = await permsvc.require_node(db, node_id, user, permsvc.VIEW)
+    if node.is_dir:
+        return json_err("VALIDATION_ERROR", "文件夹不支持预览", 422)
+
+    mime = (node.mime or "").lower()
+    base = {"kind": "unsupported", "id": node.id, "name": node.name, "mime": mime}
+    if not _is_text_like(node):
+        return json_ok({**base, "text": "", "truncated": False, "size_text": humanize_bytes(int(node.size or 0))})
+
+    store = storagesvc.get_storage()
+    truncated = False
+    if node.storage_key and store.exists(node.storage_key):
+        buffer = bytearray()
+        for chunk in store.open_stream(node.storage_key):
+            if len(buffer) + len(chunk) > PREVIEW_LIMIT:
+                buffer.extend(chunk[: PREVIEW_LIMIT - len(buffer)])
+                truncated = True
+                break
+            buffer.extend(chunk)
+        raw = bytes(buffer)
+    else:
+        raw = storagesvc.placeholder_bytes(node.name, int(node.size or 0), node.mime or "")
+
+    return json_ok(
+        {
+            **base,
+            "kind": "text",
+            "text": raw.decode("utf-8", errors="replace"),
+            "truncated": truncated,
+            "size_text": humanize_bytes(int(node.size or 0)),
+        }
+    )
+
+
+async def _can_edit(db: AsyncSession, node: Any, user: User) -> bool:
+    """当前用户对该节点是否具备 EDIT 位（个人空间恒真，空间走成员掩码）。
+
+    为什么不放在服务层：`read_content()` 拿不到 `User`；而 `permission.effective_mask`
+    对空间节点是按「节点级 ACL」收窄的，这里刻意用 `space_mask`（空间级）——
+    在线编辑的最小单元是空间，不区分到某个节点（见架构 §5.1 的收窄规则）。
+    """
+    if node.owner_type == OWNER_USER:
+        return True
+    if node.owner_type == OWNER_SPACE:
+        mask = await permsvc.space_mask(db, node.owner_id, user)
+        return bool(mask & permsvc.EDIT)
+    return False
+
+
+@router.get("/files/{node_id}/content")
+async def file_content(
+    node_id: int,
+    user: User = Depends(api_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """读取在线编辑所需的内容。
+
+    `text` 是所有类型都有的纯文本视图；`html` 只有 Word 有值（受限富文本，
+    后端已做白名单消毒，前端可安全 `v-html`）。Excel / PPT 保持纯文本——
+    它们的编辑模型是单元格与页对象，不是 HTML。
+
+    `editable` 是**权限**与**内容可用性**的合取：
+      - 权限：个人空间恒真；共享空间要求成员掩码含 EDIT；
+      - 内容：`unsupported`（zip/图片…）与占位/损坏文件即使有 EDIT 位也不可编辑，
+        因为没有真实内容可写（保存只会把原文件清空）。
+    `truncated`（只显示前 256 KB）**不**影响 `editable`：覆盖整份文件是明确行为。
+    """
+    node = await permsvc.require_node(db, node_id, user, permsvc.VIEW)
+    if node.is_dir:
+        return json_err("VALIDATION_ERROR", "文件夹不支持在线编辑", 422)
+
+    content = await filesvc.read_content(db, node)
+    editable = (
+        await _can_edit(db, node, user)
+        and content["kind"] != officesvc.KIND_UNSUPPORTED
+        and not content["placeholder"]
+    )
+    return json_ok(
+        {
+            "id": node.id,
+            "name": node.name,
+            "kind": content["kind"],
+            "text": content["text"],
+            "html": content["html"],
+            "editable": editable,
+            "hint": content["hint"],
+            "size_text": content["size_text"],
+            "truncated": content["truncated"],
+        }
+    )
+
+
+@router.put("/files/{node_id}/content")
+async def save_file_content(
+    node_id: int,
+    request: Request,
+    user: User = Depends(api_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """保存在线编辑的内容（整份覆盖原文件）。
+
+    Body 两种形态（前端按类型只给一个）：
+      - `{"html": "..."}`：Word 专用的受限富文本，能保住字体/字号/颜色/对齐/列表；
+      - `{"text": "..."}`：原有纯文本契约，Excel / PPT / 文本一直用它。
+
+    优先级与降级都写死在这里而不是服务层：**同时给时 html 优先**（Word 编辑器
+    只会给 html），**非 Word 类型收到 html 直接忽略**并按 text 处理——
+    给 `.xlsx` 塞 HTML 只会把表格写成一段带标签的烂文本。
+
+    刻意**不写活动流**：在线编辑是高频操作（每次 Ctrl+S 一条），
+    写进 D3 活动流会把真正重要的「上传/删除/共享」刷出屏幕。
+    """
+    node = await permsvc.require_node(db, node_id, user, permsvc.EDIT)
+    if node.is_dir:
+        return json_err("VALIDATION_ERROR", "文件夹不支持在线编辑", 422)
+
+    body = await _payload(request)
+    text = body.get("text")
+    html = body.get("html")
+    if not isinstance(text, str) and not isinstance(html, str):
+        return json_err("VALIDATION_ERROR", "内容必须是字符串", 422)
+
+    content_kind = officesvc.detect_kind(node.name, node.mime)
+    if isinstance(html, str) and content_kind == officesvc.KIND_WORD:
+        result = await filesvc.write_content(db, node, "", html=html)
+    elif isinstance(text, str):
+        result = await filesvc.write_content(db, node, text)
+    else:
+        # 只给了 html 但不是 Word：没有可写的纯文本，按参数错误拒绝
+        return json_err("VALIDATION_ERROR", "内容必须是字符串", 422)
+
+    return json_ok(
+        {
+            "ok": True,
+            "kind": content_kind,
+            "size": result["size"],
+            "size_text": result["size_text"],
+            "quota": await _quota_payload(db, node.owner_type, node.owner_id),
+        }
+    )
+
+
+@router.get("/files/{node_id}/raw")
+async def raw_file(
+    node_id: int,
+    user: User = Depends(api_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """内联原始字节（图片放大 / 视频播放 / 音频试听专用）。
+
+    与 `/download` 的**唯一**差别是 `Content-Disposition: inline`：
+    `<img src>`、`<video src>` 拿到 attachment 会拒绝渲染，用户点开只能看到破图。
+
+    三级兜底（与 `open_thumbnail` 同思路，演示库很多节点只有元数据）：
+      1. 有真实对象 → 流式返回真实字节；
+      2. 图片但没有对象、有缩略图 → 返回缩略图（放大不了总比破图好）；
+      3. 其它（视频/音频占位文件）→ 返回占位文本，前端 `error` 事件会切成提示面板。
+
+    刻意**不支持 Range**：占位实现里没有随机读，声明了 `Accept-Ranges` 反而会让
+    浏览器发出 206 请求、卡住播放。视频进度条因此不可拖动（演示版可接受）。
+    """
+    node = await permsvc.require_node(db, node_id, user, permsvc.VIEW)
+    if node.is_dir:
+        return json_err("VALIDATION_ERROR", "文件夹不支持预览", 422)
+
+    mime = node.mime or "application/octet-stream"
+    headers = {
+        "Content-Disposition": f"inline; filename*=UTF-8''{quote(node.name)}",
+        "Cache-Control": "private, max-age=60",
+    }
+    store = storagesvc.get_storage()
+    if node.storage_key and store.exists(node.storage_key):
+        return StreamingResponse(
+            store.open_stream(node.storage_key), media_type=mime, headers=headers
+        )
+
+    if mime.startswith("image/") and node.thumb_key:
+        try:
+            data, thumb_mime = await filesvc.open_thumbnail(db, node)
+            return Response(content=data, media_type=thumb_mime, headers=headers)
+        except NotFoundError:
+            pass
+
+    placeholder = storagesvc.placeholder_bytes(node.name, int(node.size or 0), mime)
+    return Response(
+        content=placeholder,
+        media_type="text/plain; charset=utf-8",
+        headers=headers,
+    )
+
+
 @router.get("/files/{node_id}/download")
 async def download_file(
     node_id: int,
@@ -449,7 +797,6 @@ async def download_file(
     """应用内流式下载（`Content-Disposition` 用原始文件名）。"""
     node = await permsvc.require_node(db, node_id, user, permsvc.DOWNLOAD)
     stream = await filesvc.open_download(db, node)
-    from urllib.parse import quote
 
     disposition = f"attachment; filename*=UTF-8''{quote(stream.filename)}"
     return StreamingResponse(
@@ -465,4 +812,4 @@ async def download_file(
     )
 
 
-__all__ = ["router", "FILE_TOO_LARGE"]
+__all__ = ["router"]

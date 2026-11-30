@@ -11,7 +11,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Any
 
 from sqlalchemy import func, select
@@ -364,18 +363,8 @@ def bar(view: QuotaView) -> dict[str, Any]:
     }
 
 
-@dataclass(slots=True)
-class QuotaReport:
-    """对账报告（批量修复时使用）。"""
-
-    checked: int = 0
-    fixed: int = 0
-    details: list[str] | None = None
-
-
 __all__ = [
     "QuotaView",
-    "QuotaReport",
     "level",
     "account",
     "add",

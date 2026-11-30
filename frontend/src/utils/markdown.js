@@ -104,5 +104,3 @@ export function htmlToMarkdown(root) {
 
   return `${blocks.join('\n\n')}\n`
 }
-
-export default htmlToMarkdown

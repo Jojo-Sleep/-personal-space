@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import math
+import re
 import secrets
 from dataclasses import dataclass
 from typing import Any
@@ -15,16 +17,24 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.base import app_time, smart_time
-from app.errors import NotFoundError, ValidationError
+from app.errors import AppError, NotFoundError, ValidationError
 from app.models.file import FileNode, QuotaUsage
 from app.models.user import LoginLog, User
 from app.services import quota as quotasvc
 from app.services import stats
 from app.security import humanize_bytes, hash_password
 
-FILTERS = ("all", "user", "disabled", "admin")
 PER_PAGE = 20
 PAUSE_TEXT = "已满 · 已暂停上传"
+
+# ---- 新建账号的校验边界（与 `app/api/admin.py:POST /admin/users` 的契约一致）----
+USERNAME_PATTERN = re.compile(r"^[A-Za-z0-9_]{3,32}$")
+EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+PASSWORD_MIN_LENGTH = 8
+DISPLAY_NAME_MAX_LENGTH = 64
+QUOTA_MIN_GB = 1
+QUOTA_MAX_GB = 1024
+DEFAULT_NEW_USER_QUOTA_GB = 20
 
 
 @dataclass(slots=True)
@@ -180,12 +190,153 @@ async def row_of(db: AsyncSession, user: User) -> UserRow:
     return _to_row(user, rows.get(user.id))
 
 
-async def set_quota(db: AsyncSession, user_id: int, quota_gb: float) -> UserRow:
-    """调整配额上限（GB），同步账本 capacity。"""
-    if quota_gb is None or quota_gb <= 0:
-        raise ValidationError("配额必须大于 0")
+def _text(value: Any) -> str:
+    """把请求体里的任意值收敛成去空白字符串（`None` → 空串）。"""
+    if value is None:
+        return ""
+    return str(value).strip()
+
+
+def _parse_quota_gb(quota_gb: Any, *, allow_default: bool = True) -> int:
+    """校验配额上限（GB），返回字节数。
+
+    Args:
+        quota_gb: 请求体里的原始值（可能是 `int` / `float` / 字符串 / `None`）。
+        allow_default: 「缺省」的语义。**建号**时 `None` / 空串表示"用默认 20 GB"
+            （传 `True`）；**调整配额**时 `None` 必须报错 —— 否则
+            `{"quota_gb": null}` 会被悄悄改成默认值，把"调整"变成"重置"（传 `False`）。
+
+    Raises:
+        ValidationError: 不是有限数字、缺省但 `allow_default=False`、
+            或落在 1–1024 GB 之外（HTTP 422，绝不是 500）。
+    """
+    if quota_gb is None or quota_gb == "":
+        if not allow_default:
+            raise ValidationError("请填写配额（GB）")
+        value = float(DEFAULT_NEW_USER_QUOTA_GB)
+    else:
+        try:
+            value = float(quota_gb)
+        except (TypeError, ValueError):
+            raise ValidationError("配额需为数字（GB）") from None
+    # `float("nan")` / `float("inf")` 能穿过区间比较，随后 `int(nan)` 会抛
+    # ValueError 变成 500 —— 显式挡掉，保证非数字一律 422。
+    if not math.isfinite(value):
+        raise ValidationError("配额需为数字（GB）")
+    if value < QUOTA_MIN_GB or value > QUOTA_MAX_GB:
+        raise ValidationError(f"配额需在 {QUOTA_MIN_GB}–{QUOTA_MAX_GB} GB 之间")
+    return int(value * 1024**3)
+
+
+async def create_user(
+    db: AsyncSession,
+    *,
+    username: Any,
+    email: Any,
+    display_name: Any,
+    password: Any,
+    quota_gb: Any = DEFAULT_NEW_USER_QUOTA_GB,
+    group_name: Any = None,
+    commit: bool = True,
+) -> UserRow:
+    """新建前台账号，并**同步建好配额账本行**。
+
+    为什么账本行必须在这里建（而不是等首次访问时 `reconcile()` 兜底）：
+    `quota_usage` 是「容量上限」的唯一载体（`capacity_bytes`），而
+    `PS_SEED_DEMO_DATA=false` 的生产库里一行账本都没有。提前建一行
+    `used=0 / trash=0 / capacity=user.quota_bytes`，新账号首次登录就能看到
+    「0 B / 20 GB」，上传后由 `quotasvc.add()` 在真实字节上累加。
+
+    Args:
+        username: 登录名，3–32 位字母 / 数字 / 下划线（大小写不敏感唯一）。
+        email: 邮箱，格式校验 + 大小写不敏感唯一。
+        display_name: 展示名，1–64 字符。
+        password: 明文密码，至少 8 位（落库为 argon2id 哈希）。
+        quota_gb: 配额上限（GB），1–1024，缺省 20。
+        group_name: 所属组，可空（列表「所属组」列显示 `—`）。
+        commit: 是否在返回前提交。`False` 便于调用方把「建账号 + 建后台身份 +
+            写审计」放进同一个事务（首启 bootstrap 就是这样用的）。
+
+    Returns:
+        新账号的表格行（含配额视图，`pct` 为 0）。
+
+    Raises:
+        ValidationError: 入参不合法（HTTP 422）。
+        AppError: 用户名 / 邮箱已被占用（HTTP 409，code 分别为
+            `USERNAME_TAKEN` / `EMAIL_TAKEN`）。用 409 而不是 500，
+            前端才能在弹窗里就地提示改成别的名字。
+    """
+    clean_username = _text(username)
+    clean_email = _text(email)
+    clean_display = _text(display_name)
+    clean_group = _text(group_name) or None
+    raw_password = "" if password is None else str(password)
+
+    if not USERNAME_PATTERN.match(clean_username):
+        raise ValidationError("用户名需为 3–32 位字母、数字或下划线")
+    if not EMAIL_PATTERN.match(clean_email):
+        raise ValidationError("邮箱格式不正确")
+    if not clean_display:
+        raise ValidationError("请填写展示名称")
+    if len(clean_display) > DISPLAY_NAME_MAX_LENGTH:
+        raise ValidationError(f"展示名称最多 {DISPLAY_NAME_MAX_LENGTH} 个字符")
+    if len(raw_password) < PASSWORD_MIN_LENGTH:
+        raise ValidationError(f"密码至少 {PASSWORD_MIN_LENGTH} 位")
+    capacity = _parse_quota_gb(quota_gb)
+
+    # 唯一性按小写比较：登录侧 `auth._find_user` 同样小写化，
+    # 否则 `Lin` 与 `lin` 能建出两个账号却永远只能登录其中一个。
+    taken_username = await db.execute(
+        select(User.id).where(func.lower(User.username) == clean_username.lower())
+    )
+    if taken_username.scalar_one_or_none() is not None:
+        raise AppError("USERNAME_TAKEN", f"用户名「{clean_username}」已被占用", 409)
+    taken_email = await db.execute(
+        select(User.id).where(func.lower(User.email) == clean_email.lower())
+    )
+    if taken_email.scalar_one_or_none() is not None:
+        raise AppError("EMAIL_TAKEN", f"邮箱「{clean_email}」已被注册", 409)
+
+    user = User(
+        username=clean_username,
+        email=clean_email,
+        password_hash=hash_password(raw_password),
+        display_name=clean_display,
+        quota_bytes=capacity,
+        group_name=clean_group,
+        status="active",
+        theme="light",
+    )
+    db.add(user)
+    await db.flush()
+
+    db.add(
+        QuotaUsage(
+            owner_type="user",
+            owner_id=user.id,
+            used_bytes=0,
+            trash_bytes=0,
+            file_count=0,
+            folder_count=0,
+            capacity_bytes=capacity,
+            reconciled_at=app_time(),
+        )
+    )
+    await db.flush()
+    if commit:
+        await db.commit()
+    return await row_of(db, user)
+
+
+async def set_quota(db: AsyncSession, user_id: int, quota_gb: Any) -> UserRow:
+    """调整配额上限（GB），同步 `user.quota_bytes` 与账本 `capacity_bytes`。
+
+    与建号接口共用 `_parse_quota_gb` 的 **1–1024 GB** 口径（`allow_default=False`：
+    调整时缺失配额必须报错，不能悄悄重置成默认 20 GB）。
+    入参在服务层收敛，API 层不再裸 `float()` —— 传 `"abc"` 是 422 而不是 500。
+    """
+    capacity = _parse_quota_gb(quota_gb, allow_default=False)
     user = await get_user(db, user_id)
-    capacity = int(float(quota_gb) * 1024**3)
     user.quota_bytes = capacity
     row = await quotasvc._get_row(db, "user", user_id)  # noqa: SLF001 - 同层服务复用
     if row is not None:
@@ -249,13 +400,20 @@ async def recent_login_rows(db: AsyncSession, user_id: int, limit: int = 5) -> l
 
 __all__ = [
     "UserRow",
-    "FILTERS",
     "PER_PAGE",
     "PAUSE_TEXT",
+    "USERNAME_PATTERN",
+    "EMAIL_PATTERN",
+    "PASSWORD_MIN_LENGTH",
+    "DISPLAY_NAME_MAX_LENGTH",
+    "QUOTA_MIN_GB",
+    "QUOTA_MAX_GB",
+    "DEFAULT_NEW_USER_QUOTA_GB",
     "list_users",
     "summary",
     "get_user",
     "row_of",
+    "create_user",
     "set_quota",
     "set_status",
     "reset_password",

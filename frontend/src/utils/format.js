@@ -30,29 +30,3 @@ export function escapeHtml(value) {
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;')
 }
-
-/**
- * 把百分比夹到 0–100 的整数。
- * @param {number|string|null|undefined} value 原始百分比
- * @returns {number} 0–100 之间的整数
- */
-export function clampPercent(value) {
-  const num = Number(value ?? 0)
-  if (!Number.isFinite(num)) return 0
-  return Math.max(0, Math.min(100, Math.round(num)))
-}
-
-/**
- * 把对象拼成查询串（跳过空值）。
- * @param {Record<string, unknown>} params 查询参数
- * @returns {string} 例如 "?view=list&sort=-mtime"，无参数时返回空串
- */
-export function buildQuery(params = {}) {
-  const search = new URLSearchParams()
-  Object.entries(params).forEach(([key, value]) => {
-    if (value === undefined || value === null || value === '') return
-    search.set(key, String(value))
-  })
-  const text = search.toString()
-  return text ? `?${text}` : ''
-}

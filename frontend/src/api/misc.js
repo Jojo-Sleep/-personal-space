@@ -21,15 +21,6 @@ export function toggleTodo(id, done) {
 }
 
 /**
- * 新增待办。
- * @param {string} title 内容
- * @returns {Promise<object>} `{id, title, progress}`
- */
-export function createTodo(title) {
-  return post('/api/todos', { title })
-}
-
-/**
  * 全局搜索（文件 / 笔记 / 标签各 ≤5 条）。
  * @param {string} q 关键词
  * @param {AbortSignal} [signal] 取消信号（防抖后取消上一次）
@@ -56,13 +47,4 @@ export function setTheme(theme) {
  */
 export function reportPlaceholder(feature, dependency) {
   return post('/api/placeholder', { feature, dependency })
-}
-
-export default {
-  getDashboard,
-  toggleTodo,
-  createTodo,
-  search,
-  setTheme,
-  reportPlaceholder,
 }

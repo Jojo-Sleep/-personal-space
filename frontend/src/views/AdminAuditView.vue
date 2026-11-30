@@ -55,14 +55,13 @@ const subLine = computed(() => `仅追加不可修改 · ${data.value.retention_
 /** 导出链接（带上当前筛选，`<a download>` 直接用）。 */
 const exportHref = computed(() => {
   const filters = data.value.filters || {}
-  const params = new URLSearchParams({
+  return adminApi.exportCsvUrl({
     range: filters.range_key || '24h',
     queue: filters.queue_key || 'all',
     action: filters.action_key || 'all',
     system: filters.include_system ? '1' : '0',
     q: filters.keyword || '',
   })
-  return `/admin/audit/export.csv?${params.toString()}`
 })
 
 /** 当前筛选 → URL query。 */

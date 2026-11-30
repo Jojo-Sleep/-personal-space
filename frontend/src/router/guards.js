@@ -54,7 +54,7 @@ export function setupGuards(router) {
   })
 
   router.afterEach((to) => {
-    const brand = '知远空间'
+    const brand = '共享空间'
     const title = to.meta && to.meta.title ? `${to.meta.title} · ${brand}` : brand
     document.title = title
     syncViewport()

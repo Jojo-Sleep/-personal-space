@@ -34,6 +34,7 @@ ACT_QUOTA_CHANGED = "QUOTA_CHANGED"
 ACT_AUDIT_EXPORTED = "AUDIT_EXPORTED"
 ACT_MEMBER_ROLE_CHANGED = "MEMBER_ROLE_CHANGED"
 ACT_SHARE_CREATED = "SHARE_CREATED"
+ACT_ADMIN_BOOTSTRAPPED = "ADMIN_BOOTSTRAPPED"
 
 AUDIT_ACTIONS = (
     ACT_CONTENT_FLAGGED,
@@ -48,6 +49,7 @@ AUDIT_ACTIONS = (
     ACT_AUDIT_EXPORTED,
     ACT_MEMBER_ROLE_CHANGED,
     ACT_SHARE_CREATED,
+    ACT_ADMIN_BOOTSTRAPPED,
 )
 
 ACTION_LABELS = {
@@ -63,6 +65,7 @@ ACTION_LABELS = {
     ACT_AUDIT_EXPORTED: "导出审计",
     ACT_MEMBER_ROLE_CHANGED: "成员角色变更",
     ACT_SHARE_CREATED: "创建分享链接",
+    ACT_ADMIN_BOOTSTRAPPED: "首启创建管理员",
 }
 
 
@@ -351,17 +354,6 @@ async def pending_outbox_count(db: AsyncSession) -> int:
     return int(total.scalar_one() or 0)
 
 
-async def recent_logs(db: AsyncSession, limit: int = 8) -> list[AuditLog]:
-    """最近若干条审计（后台页脚/首页辅助）。"""
-    result = await db.execute(select(AuditLog).order_by(AuditLog.seq.desc()).limit(limit))
-    return list(result.scalars().all())
-
-
-def now_for_logs() -> datetime:
-    """审计写入时间（演示模式使用固定锚点）。"""
-    return app_time()
-
-
 # ---------------------------------------------------------------------------
 # G4 审计日志查询 / 导出（页面与 API 共用）
 # ---------------------------------------------------------------------------
@@ -626,6 +618,7 @@ __all__ = [
     "ZERO_HASH",
     "AUDIT_ACTIONS",
     "ACTION_LABELS",
+    "ACT_ADMIN_BOOTSTRAPPED",
     "VerifyResult",
     "AuditDraft",
     "canonical_payload",
@@ -639,8 +632,6 @@ __all__ = [
     "record_activity",
     "enqueue_outbox",
     "pending_outbox_count",
-    "recent_logs",
-    "now_for_logs",
     "QUEUE_GROUPS",
     "QUEUE_GROUP_LABELS",
     "TIME_RANGES",

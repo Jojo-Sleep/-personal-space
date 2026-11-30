@@ -1,48 +1,44 @@
-# 一条命令跑起来：docker compose -p zhiyuan-space up -d --build
-#
-# 数据持久化用**命名卷**而不是 bind mount：
-#   Windows/macOS 上把宿主机目录挂进容器跑 SQLite，WAL 文件会踩到权限与文件锁问题
-#   （表现为 database is locked / unable to open database file）。
-#
-# 为什么把 project / 容器 / 卷三件套全部显式命名：
-#   本机还有一套 `D:\project\vs\web_test\personal-space` 的 compose 项目，目录名同样是
-#   personal-space。若沿用默认 project name（= 目录名），两边会重名：
-#     - 在这边跑 `docker compose down --remove-orphans` 会把对方的
-#       postgres / redis / rustfs / onlyoffice 容器一起删掉；
-#     - `docker compose ps` 也会列出对方的容器，极易误判。
-name: zhiyuan-space
+# 只有一个服务：后端 API。前端不在这里 —— 它由 `frontend/` 独立构建、独立托管。
+name: zhiyuan-api
 
 services:
-  app:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: zhiyuan-space:latest
-    container_name: zhiyuan-space-app
+  api:
+    build: .
+    image: zhiyuan-api:latest
+    container_name: zhiyuan-api
     ports:
-      # 宿主 8010 → 容器 8000。不使用 8000 是为了避开同机另一套环境
-      # （它将来起自己的 app 时大概率也要占 8000），也避免与本机手工 uvicorn 抢端口。
+      # 宿主 8010 → 容器 8000（容器内 uvicorn 固定 8000，只改左边）
       - "8010:8000"
-    volumes:
-      # /app/data = SQLite + 占位文件 + 缩略图 + 导出；删卷即重置（down -v）
-      - app-data:/app/data
     environment:
-      TZ: Asia/Shanghai
-      # ⚠️ 生产必须改：会话 Cookie 的签名密钥。改完所有旧会话失效（用户需重新登录）。
-      PS_SECRET_KEY: "change-me-in-production"
+      # 生产必须替换：改完所有旧会话失效（`python -c "import secrets;print(secrets.token_urlsafe(32))"`）
+      PS_SECRET_KEY: "demo-only-insecure-secret-key-change-me"
+      PS_DEMO_MODE: "true"
+      PS_DEMO_NOW: "2026-10-18T17:00:00+08:00"
+      PS_COOKIE_SECURE: "false"
+      # 演示种子开关：true = 首次启动注入 36 个演示账号（口令 zhiyuan2026）+ 12.4 GiB 假基线。
+      # 生产上线改成 "false"：只建目录建表，不写任何演示数据；第一个账号用
+      # `POST /api/admin/users` 建。改成 false 时建议把 PS_DEMO_MODE 也设为 false
+      # （空库 + 冻结时钟是矛盾组合，启动日志会打 WARNING）。
+      PS_SEED_DEMO_DATA: "true"
+      # 首启超级管理员（仅 PS_SEED_DEMO_DATA=false 的空库需要，默认留空 = 不启用）：
+      # 两者必须同时设置、密码至少 8 位；只在 admin_user 表为空时生效一次。
+      # 建好后请立刻删掉下面两行并重启 —— 密码留在环境里等于长期后门。
+      # PS_BOOTSTRAP_ADMIN_EMAIL: "ops@example.com"
+      # PS_BOOTSTRAP_ADMIN_PASSWORD: "请替换为至少 8 位的强密码"
+      # 大文件（上传件 / 缩略图 / 导出）落到宿主 D:\store\zhiyuan，不占 C 盘。
+      PS_STORAGE_DIR: "/data-store/files"
+      PS_THUMB_DIR: "/data-store/thumbs"
+      PS_EXPORT_DIR: "/data-store/exports"
+    volumes:
+      # ① SQLite 留在命名卷里：WAL 依赖共享内存映射（-shm），
+      #    在 Windows 目录 bind mount（9p/virtiofs）上文件锁不可靠，
+      #    典型症状是 `database is locked` 甚至库损坏。库只有 1 MB，不值得冒险。
+      - zhiyuan-api-data:/app/data
+      # ② 会持续增长的只有上传文件 / 缩略图 / 导出 —— 单独挂到 D 盘。
+      - D:/store/zhiyuan:/data-store
     restart: unless-stopped
-    healthcheck:
-      test:
-        - CMD
-        - python
-        - -c
-        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2).status==200 else 1)"
-      interval: 30s
-      timeout: 3s
-      start_period: 20s
-      retries: 3
 
 volumes:
-  app-data:
-    # 显式卷名，不依赖 project 前缀拼接
-    name: zhiyuan-space-data
+  zhiyuan-api-data:
+    # 显式命名，避免被 compose 前缀成 `zhiyuan-api_zhiyuan-api-data`
+    name: zhiyuan-api-data

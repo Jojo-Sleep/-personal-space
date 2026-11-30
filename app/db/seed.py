@@ -1651,19 +1651,10 @@ async def ensure_seed(db: AsyncSession) -> SeedReport:
     return report
 
 
-async def reset_seed_version(db: AsyncSession) -> None:
-    """重置 seed 版本号（仅供本地调试脚本使用）。"""
-    meta = await db.get(AppMeta, "seed_version")
-    if meta is not None:
-        meta.value = ""
-        await db.commit()
-
-
 __all__ = [
     "SEED_VERSION",
     "SeedReport",
     "ensure_seed",
-    "reset_seed_version",
     "TARGET_LIVE_BYTES",
     "TARGET_TRASH_BYTES",
     "TOTAL_FILE_NODES",

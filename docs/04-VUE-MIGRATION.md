@@ -1,5 +1,11 @@
 # 04 · Vue 3 SPA 迁移设计（增量改造）
 
+> ⚠️ **2026-11-08 后续变更**：本文描述的终点（"FastAPI 纯 JSON API + 静态托管 + SPA fallback"）
+> 已被**前后端彻底分离**取代 —— 后端不再挂载 `/static`、不再有 `spa_fallback`，
+> 设计系统 CSS 与 favicon 搬到 `frontend/public/`，产物落在 `frontend/dist/`，
+> 由任意静态服务器直接托管（本仓库不附带容器或 nginx 配置）。文档保留作为迁移过程的记录，
+> **现状以 README 为准**。
+
 > 版本：v1.0 · 作者：架构师 高见远
 > 基线：`c1da9a3`（SSR + 原生 JS 版本，Vue 改造前）
 > 范围：把 17 条页面路由从 **Jinja SSR + 7 个原生 JS 岛屿** 改造为 **Vite + Vue 3 + Vue Router + Pinia SPA**，FastAPI 退化为纯 JSON API + 静态托管；被替代的模板 / 脚本 / 页面路由**全量删除**。

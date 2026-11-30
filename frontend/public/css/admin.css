@@ -34,11 +34,11 @@
   letter-spacing: var(--tracking-tight);
 }
 
+/* 品牌 mark 由 <AppLogo> 绘制，容器只留尺寸（前景色走 currentColor）。 */
 .admin-shell .admin-sidebar__logo {
+  flex: none;
   width: 22px;
   height: 22px;
-  border-radius: 6px;
-  border: 2px solid var(--admin-sidebar-text);
 }
 
 .admin-shell .admin-sidebar__group {

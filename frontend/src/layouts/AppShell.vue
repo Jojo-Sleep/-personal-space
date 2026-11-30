@@ -5,11 +5,15 @@
  * 全部类名沿用 `macros.html` 的 `sidebar/topbar/mobile_tab` 宏，
  * 样式来自 `app.css`，本组件只负责组装与交互。
  */
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useRoute } from 'vue-router'
 
+import AppLogo from '@/components/AppLogo.vue'
 import Avatar from '@/components/Avatar.vue'
 import Icon from '@/components/Icon.vue'
+import NewSpaceModal from '@/components/NewSpaceModal.vue'
+import PrefsModal from '@/components/PrefsModal.vue'
+import ProfileModal from '@/components/ProfileModal.vue'
 import ProgressBar from '@/components/ProgressBar.vue'
 import SearchBox from '@/components/SearchBox.vue'
 import DropdownMenu from '@/components/DropdownMenu.vue'
@@ -35,6 +39,23 @@ const crumbs = computed(() => {
 
 const quota = computed(() => auth.quota)
 
+/** 账号菜单里的两个弹窗（个人资料 / 偏好设置）。 */
+const profileOpen = ref(false)
+const prefsOpen = ref(false)
+
+/** 侧栏「新建共享空间」弹窗。 */
+const spaceOpen = ref(false)
+
+/**
+ * 新建空间成功后整页跳转。
+ * 用 `location.assign` 而不是 `router.push`：侧栏的空间列表来自 `auth.spaces`，
+ * 只有重新 bootstrap 才会带上新空间，整页跳是最省事也最不会留下陈旧状态的做法。
+ * @param {{space_id: number}} data 新建结果
+ */
+function onSpaceCreated(data) {
+  window.location.assign(`/spaces/${data.space_id}`)
+}
+
 /**
  * 打开占位功能说明层。
  * @param {string} feature 功能名
@@ -53,7 +74,7 @@ function placeholder(feature, dep) {
   <div class="app-shell">
     <aside class="sidebar" aria-label="主导航">
       <router-link class="sidebar__brand" to="/space">
-        <span class="sidebar__logo" aria-hidden="true"></span>
+        <AppLogo class="sidebar__logo" />
         <span class="sidebar__brand-text">{{ auth.brand.app_name }}</span>
       </router-link>
 
@@ -88,7 +109,7 @@ function placeholder(feature, dep) {
             <button
               type="button"
               class="popover__item"
-              @click="close(); placeholder('新建共享空间', '团队目录与邀请邮件服务')"
+              @click="close(); spaceOpen = true"
             >
               <Icon name="plus" :size="16" />
               <span>新建共享空间</span>
@@ -167,10 +188,10 @@ function placeholder(feature, dep) {
           <template #menu="{ open, close }">
             <div v-show="open" class="popover topbar__menu">
               <p class="popover__meta">{{ auth.displayName }} · {{ auth.user ? auth.user.email : '' }}</p>
-              <button type="button" class="popover__item" @click="close(); placeholder('个人资料', '企业目录同步服务')">
+              <button type="button" class="popover__item" @click="close(); profileOpen = true">
                 <Icon name="users" :size="16" />个人资料
               </button>
-              <button type="button" class="popover__item" @click="close(); placeholder('偏好设置', '通知与多设备偏好服务')">
+              <button type="button" class="popover__item" @click="close(); prefsOpen = true">
                 <Icon name="settings" :size="16" />偏好设置
               </button>
               <button type="button" class="popover__item" @click="close(); auth.logout()">
@@ -199,6 +220,14 @@ function placeholder(feature, dep) {
       <span>{{ item.mob }}</span>
     </router-link>
   </nav>
+
+  <ProfileModal :open="profileOpen" @close="profileOpen = false" />
+  <PrefsModal :open="prefsOpen" @close="prefsOpen = false" />
+  <NewSpaceModal
+    :open="spaceOpen"
+    @close="spaceOpen = false"
+    @created="onSpaceCreated"
+  />
   </div>
 </template>
 

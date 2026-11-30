@@ -3,17 +3,18 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>知远空间</title>
+    <title>共享空间</title>
 
     <!--
-      设计系统 CSS：三份原文件留在 app/static/css/，用**绝对路径**引入。
-      Vite 不改写、不打包（见 docs/04-VUE-MIGRATION.md §4.3）。
+      设计系统 CSS：三份原文件放在 frontend/public/css/，用**绝对路径**引入。
+      public/ 下的文件由 Vite 原样拷贝（不打包、不改写），开发期由 dev server 直接提供，
+      构建后落在 dist/css/，与后端完全无关。
       ⚠️ 这三行绝不能出现在任何 import 里，否则 @import 顺序与 url() 相对路径会全乱。
     -->
-    <link rel="stylesheet" href="/static/css/tokens.css" />
-    <link rel="stylesheet" href="/static/css/app.css" />
-    <link rel="stylesheet" href="/static/css/admin.css" />
-    <link rel="icon" href="/static/img/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/css/tokens.css" />
+    <link rel="stylesheet" href="/css/app.css" />
+    <link rel="stylesheet" href="/css/admin.css" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
 
     <!-- 首屏防闪白 + ?viewport=390 强制移动布局（必须早于模块脚本执行） -->
     <script>
@@ -104,7 +105,7 @@
   </head>
   <body>
     <div id="boot" role="status" aria-live="polite">
-      <span class="boot__brand">知远空间</span>
+      <span class="boot__brand">共享空间</span>
       <span class="boot__dots"><span></span><span></span><span></span></span>
       <span class="boot__hint">正在加载 · 文件、笔记与共享空间</span>
     </div>

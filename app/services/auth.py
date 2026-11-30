@@ -5,21 +5,24 @@
   因此支持"记住 30 天"与"踢下线"。
 - 失败计数权威来源是 `login_log` 表（近 15 分钟窗口），进程内 TTL 缓存只做加速。
 - 登录失败不抛异常，返回 `LoginResult` 由页面渲染错误条。
-- 所有时间走 `app_time()`，与签发/过期判定使用同一演示时钟。
+- **业务时间**（会话签发/过期、分享有效期、审计展示锚点）走 `app_time()` 演示时钟；
+  但**失败限流这一条安全链走真实墙钟**：演示时钟是冻结的（2026-10-18 09:00），
+  若用它算「近 15 分钟」，写进去的失败记录永远等于窗口基准、永不过期 ——
+  用户输错 5 次后即使密码正确也会被永久挡在门外。登录日志的 `created_at`
+  必须与窗口判定用同一个时钟，否则新失败会被算成「过去」而让限流彻底失效。
 """
 
 from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.db.base import app_time
-from app.models.admin import AdminUser
+from app.db.base import app_time, utcnow
 from app.models.ops import Outbox
 from app.models.user import LoginLog, User, UserSession
 from app.security import new_session_id, verify_password
@@ -31,6 +34,20 @@ LOCK_SECONDS = 3
 ERROR_INVALID = "邮箱或密码不正确"
 ERROR_DISABLED = "该账号已被禁用，请联系管理员"
 ERROR_CAPTCHA = "请完成人机验证后重试"
+
+
+def login_clock() -> datetime:
+    """登录限流专用时钟：**真实墙钟**，naive UTC（与全库时间列约定一致）。
+
+    刻意**不是** `app_time()`：后者在演示模式下固定为 2026-10-18 09:00 UTC，
+    用它算「近 15 分钟」窗口，写进去的失败记录永远等于窗口基准、永不过期 ——
+    用户累计 5 次失败后即使密码正确也会被永久挡在门外。
+
+    用 `utcnow()` 而不是 `datetime.now()`：base.py 的存储约定是
+    「所有时间列存 naive UTC，展示统一转 UTC+8」，本地时间会让 `login_log`
+    与种子数据及其它时间列混时基，`ORDER BY created_at` 和 `fmt_dt()` 都会偏 8 小时。
+    """
+    return utcnow()
 
 
 @dataclass(slots=True)
@@ -68,8 +85,8 @@ def progressive_delay_ms(failures: int) -> int:
 async def failure_count(
     db: AsyncSession, email: str, window_minutes: int = FAIL_WINDOW_MINUTES
 ) -> int:
-    """近 N 分钟内该输入邮箱的失败次数（权威口径）。"""
-    since = app_time() - timedelta(minutes=window_minutes)
+    """近 N 分钟内该输入邮箱的失败次数（权威口径，真实墙钟）。"""
+    since = login_clock() - timedelta(minutes=window_minutes)
     total = await db.execute(
         select(func.count())
         .select_from(LoginLog)
@@ -94,14 +111,6 @@ async def _find_user(db: AsyncSession, identifier: str) -> User | None:
         )
     )
     return result.scalar_one_or_none()
-
-
-async def is_admin(db: AsyncSession, user: User | None) -> bool:
-    """是否拥有后台身份。"""
-    if user is None:
-        return False
-    result = await db.execute(select(AdminUser.id).where(AdminUser.user_id == user.id))
-    return result.scalar_one_or_none() is not None
 
 
 def _client_meta(request) -> tuple[str, str]:
@@ -156,7 +165,7 @@ async def authenticate(
                 success=False,
                 ip=ip,
                 user_agent=user_agent,
-                created_at=app_time(),
+                created_at=login_clock(),
             )
         )
         await db.commit()
@@ -178,7 +187,7 @@ async def authenticate(
                 success=False,
                 ip=ip,
                 user_agent=user_agent,
-                created_at=app_time(),
+                created_at=login_clock(),
             )
         )
         await db.commit()
@@ -192,7 +201,7 @@ async def authenticate(
             success=True,
             ip=ip,
             user_agent=user_agent,
-            created_at=app_time(),
+            created_at=login_clock(),
         )
     )
     previous_login = user.last_login_at
@@ -264,27 +273,6 @@ async def kick_user(db: AsyncSession, user_id: int) -> int:
     return len(rows)
 
 
-async def active_sessions(db: AsyncSession, user_id: int) -> list[UserSession]:
-    """列出该用户当前有效会话（G2 用户详情用）。"""
-    result = await db.execute(
-        select(UserSession)
-        .where(UserSession.user_id == user_id, UserSession.revoked_at.is_(None))
-        .order_by(UserSession.created_at.desc())
-    )
-    return [row for row in result.scalars().all() if row.is_valid]
-
-
-async def recent_logins(db: AsyncSession, user_id: int, limit: int = 5) -> list[LoginLog]:
-    """最近登录记录（G2 抽屉用）。"""
-    result = await db.execute(
-        select(LoginLog)
-        .where(LoginLog.user_id == user_id)
-        .order_by(LoginLog.created_at.desc())
-        .limit(limit)
-    )
-    return list(result.scalars().all())
-
-
 def session_max_age(remember: bool) -> int | None:
     """Cookie 存活秒数：记住 30 天，否则浏览器会话级。"""
     if remember:
@@ -299,14 +287,12 @@ __all__ = [
     "ERROR_INVALID",
     "ERROR_DISABLED",
     "ERROR_CAPTCHA",
+    "login_clock",
     "progressive_delay_ms",
     "failure_count",
     "authenticate",
     "resolve_session",
     "logout",
     "kick_user",
-    "is_admin",
-    "active_sessions",
-    "recent_logins",
     "session_max_age",
 ]

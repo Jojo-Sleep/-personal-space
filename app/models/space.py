@@ -55,6 +55,12 @@ ROLE_MASK = {
 SUBJECT_ROLE = "role"
 SUBJECT_USER = "user"
 
+# ---- 邀请链接状态 ----
+INVITE_ACTIVE = "active"
+INVITE_DISABLED = "disabled"
+INVITE_EXPIRED = "expired"
+INVITE_STATUSES = (INVITE_ACTIVE, INVITE_DISABLED, INVITE_EXPIRED)
+
 
 class Space(Base, CreatedMixin):
     """共享空间。"""
@@ -127,10 +133,65 @@ class Permission(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
 
 
+class SpaceInvite(Base, CreatedMixin):
+    """空间邀请链接：登录用户凭 `code` 加入空间，成为指定角色的成员。
+
+    与 `share_link` 的分工（别混用）：
+    - `share_link` → 让**匿名访客**访问**内容**（预览 / 下载 / 投递），一次性、无身份；
+    - `space_invite` → 让**登录用户**获得**成员身份**，长期有效、带角色与使用次数。
+    """
+
+    __tablename__ = "space_invite"
+    __table_args__ = (Index("ix_space_invite_space", "space_id", "status"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    code: Mapped[str] = mapped_column(String(32), nullable=False, unique=True)
+    space_id: Mapped[int] = mapped_column(
+        ForeignKey("space.id", ondelete="CASCADE"), nullable=False
+    )
+    role: Mapped[str] = mapped_column(String(16), nullable=False, default=ROLE_EDITOR)
+    created_by: Mapped[int | None] = mapped_column(
+        ForeignKey("user.id", ondelete="SET NULL"), nullable=True
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    max_uses: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    used_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    status: Mapped[str] = mapped_column(
+        String(12), nullable=False, default=INVITE_ACTIVE
+    )
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    @property
+    def role_label(self) -> str:
+        """角色中文名。"""
+        return ROLE_LABELS.get(self.role, self.role)
+
+    @property
+    def remaining_uses(self) -> int | None:
+        """剩余可用次数；`None` 表示不限。"""
+        if self.max_uses is None:
+            return None
+        return max(0, int(self.max_uses) - int(self.used_count or 0))
+
+    @property
+    def is_exhausted(self) -> bool:
+        """次数是否已用尽。"""
+        left = self.remaining_uses
+        return left is not None and left <= 0
+
+    def __repr__(self) -> str:  # pragma: no cover
+        return f"<SpaceInvite {self.code} space={self.space_id} {self.role}>"
+
+
 __all__ = [
     "Space",
     "SpaceMember",
     "Permission",
+    "SpaceInvite",
+    "INVITE_ACTIVE",
+    "INVITE_DISABLED",
+    "INVITE_EXPIRED",
+    "INVITE_STATUSES",
     "ROLE_OWNER",
     "ROLE_ADMIN",
     "ROLE_EDITOR",

@@ -55,30 +55,6 @@ def fmt_date(value: datetime | None) -> str:
     return fmt_dt(value, "%Y-%m-%d")
 
 
-def relative_time(value: datetime | None, base: datetime | None = None) -> str:
-    """相对时间文案：刚刚 / 12 分钟前 / 3 小时前 / 2 天前。"""
-    if value is None:
-        return "—"
-    anchor = base or app_time()
-    delta = anchor - value
-    seconds = int(delta.total_seconds())
-    if seconds < 60:
-        return "刚刚"
-    if seconds < 3600:
-        return f"{seconds // 60} 分钟前"
-    if seconds < 86400:
-        return f"{seconds // 3600} 小时前"
-    days = seconds // 86400
-    if days < 30:
-        return f"{days} 天前"
-    return fmt_date(value)
-
-
-def days_between(later: datetime, earlier: datetime) -> int:
-    """整数天数差（用于回收站剩余天数）。"""
-    return max(0, (later - earlier).days)
-
-
 def file_time(value: datetime | None, base: datetime | None = None) -> str:
     """文件列表的时间列：`今天 15:40` / `昨天 18:20` / `09-28 11:05`。
 
@@ -173,16 +149,6 @@ def minutes_ago(minutes: int, base: datetime | None = None) -> datetime:
     return (base or app_time()) - timedelta(minutes=minutes)
 
 
-def hours_ago(hours: int, base: datetime | None = None) -> datetime:
-    """相对基准时间向前推 N 小时。"""
-    return (base or app_time()) - timedelta(hours=hours)
-
-
-def days_ago(days: int, base: datetime | None = None) -> datetime:
-    """相对基准时间向前推 N 天。"""
-    return (base or app_time()) - timedelta(days=days)
-
-
 __all__ = [
     "Base",
     "TimestampMixin",
@@ -193,13 +159,9 @@ __all__ = [
     "fmt_dt",
     "fmt_clock",
     "fmt_date",
-    "relative_time",
-    "days_between",
     "smart_time",
     "file_time",
     "dump_json",
     "load_json",
     "minutes_ago",
-    "hours_ago",
-    "days_ago",
 ]

@@ -30,6 +30,21 @@ export function userDetail(id) {
 }
 
 /**
+ * 新建前台账号（仅管理员）。
+ *
+ * 关闭演示种子后这是系统里唯一的建号入口。入参校验与唯一性判定都在后端：
+ * 用户名/邮箱重复返回 409（`USERNAME_TAKEN` / `EMAIL_TAKEN`），
+ * 字段不合法返回 422（`VALIDATION_ERROR`），前端就地展示 `error.message`。
+ *
+ * @param {{username: string, email: string, display_name: string, password: string,
+ *          quota_gb?: number, group_name?: string}} payload 新账号信息
+ * @returns {Promise<object>} `{ok, user}`
+ */
+export function createUser(payload) {
+  return post('/api/admin/users', payload)
+}
+
+/**
  * 调整配额 / 启用禁用。
  * @param {number} id 用户 id
  * @param {{quota_gb?: number, status?: string}} payload 变更
@@ -121,7 +136,11 @@ export function verifyChain() {
 }
 
 /**
- * 导出 CSV 的地址（用 `<a href>` 下载，BOM 由后端写）。
+ * 导出 CSV 的地址（用 `<a href download>` 触发，BOM 由后端写）。
+ *
+ * 注意路径在 `/admin/` 而不是 `/api/`：这是后端唯一保留的 CSV 流端点
+ * （见后端 `app/web/media.py`），不能走 fetch —— `response.json()` 会直接炸。
+ *
  * @param {object} params 与 `auditLogs` 相同的筛选
  * @returns {string} 导出 URL
  */
@@ -132,22 +151,5 @@ export function exportCsvUrl(params = {}) {
     search.set(key, String(value))
   })
   const text = search.toString()
-  return `/api/audit/export.csv${text ? `?${text}` : ''}`
-}
-
-export default {
-  stats,
-  users,
-  userDetail,
-  updateUser,
-  kick,
-  resetPassword,
-  reviewQueue,
-  reviewItem,
-  decide,
-  decideBatch,
-  skip,
-  auditLogs,
-  verifyChain,
-  exportCsvUrl,
+  return `/admin/audit/export.csv${text ? `?${text}` : ''}`
 }

@@ -167,7 +167,7 @@ async def test_bootstrap_is_public_and_theme_aware(client):
     assert anonymous["user"] is None
     assert anonymous["admin"] is None
     assert anonymous["theme"] == "light"
-    assert anonymous["brand"]["app_name_login"] == "纸间"
+    assert anonymous["brand"]["app_name_login"] == "共享空间"
     assert anonymous["brand"]["demo_password"] == DEMO_PASSWORD
     assert anonymous["nav"]["spaces"] == []
 
@@ -186,8 +186,91 @@ async def test_authenticated_bootstrap_feeds_the_shell(auth_client):
     assert data["user"]["display_name"] == "林知远"
     assert [space["name"] for space in data["nav"]["spaces"]] == [
         "设计共建",
-        "作业投递箱",
-        "读书会",
         "2026 校招",
     ]
     assert data["nav"]["quota"]["summary"] == "12.4 GB / 20 GB · 62%"
+
+
+async def test_frozen_demo_clock_does_not_permanently_lock_login(client, dbsession):
+    """回归守卫：演示时钟是冻结的，登录失败限流这一条链必须走真实墙钟。
+
+    复现线上问题：`data/app.db` 里 lin 有 5 条 `created_at=2026-10-18 09:00`
+    （即 `app_time()` 冻结锚点）的失败记录；`app_time()` 永远返回该值，于是
+    「近 15 分钟」窗口基准永远停在 08:45，这些记录永不过期 —— 累计到 5 次后
+    `authenticate()` 直接返回 `requires_captcha` 且不再校验密码，用户输对密码
+    也进不去，而且永远不会自动解锁。
+
+    判别性（两处都不能退化，改回去本用例必红）：
+    - `failure_count()` 改回 `app_time()` → `failure_count == 0` 与正确密码登录必红；
+    - `LoginLog.created_at` 改回 `app_time()` → 末尾对新日志时间戳的断言必红。
+    """
+    from datetime import timedelta
+
+    from sqlalchemy import select
+
+    from app.db.base import app_time, utcnow
+    from app.models.user import LoginLog
+    from app.services import auth as authsvc
+
+    frozen = app_time()
+    probe = "frozen-clock@zhiyuan.dev"
+
+    # 造满 5 条冻结时钟的失败记录：正是把演示账号钉死的形态
+    for _ in range(authsvc.FAIL_LIMIT):
+        dbsession.add(
+            LoginLog(
+                email_input=probe,
+                success=False,
+                ip="127.0.0.1",
+                user_agent="regression",
+                created_at=frozen,
+            )
+        )
+    await dbsession.commit()
+
+    # 真实墙钟与冻结锚点相隔远超窗口（否则这条守卫本身没有意义）
+    assert authsvc.login_clock() - frozen > timedelta(minutes=15)
+    assert authsvc.login_clock().tzinfo is None, "时间列存的是 naive UTC"
+    # 权威口径：这 5 条都不该落在「近 15 分钟」里
+    assert await authsvc.failure_count(dbsession, probe) == 0
+
+    # 端到端：给真实账号灌同样的冻结失败记录，正确密码仍应放行
+    for _ in range(authsvc.FAIL_LIMIT):
+        dbsession.add(
+            LoginLog(
+                email_input=LIN_EMAIL,
+                success=False,
+                ip="127.0.0.1",
+                user_agent="regression",
+                created_at=frozen,
+            )
+        )
+    await dbsession.commit()
+
+    ok = await client.post(
+        "/api/auth/login", json={"email": LIN_EMAIL, "password": DEMO_PASSWORD}
+    )
+    assert ok.status_code == 200, "冻结时钟的历史失败不该把正确密码挡成人机验证"
+    data = data_of(ok)
+    assert data["ok"] is True
+    assert data["remaining"] == authsvc.FAIL_LIMIT
+
+    # 失败响应要自带「错误原因」：前端 http.js 解包后只拿得到 data，
+    # 信封顶层 message 会被丢掉，非 INVALID 的错误（账号禁用等）不能被兜底掩盖。
+    # 次数由 remaining 单独给，登录页自己渲染，所以 data.message 不带「还可尝试」。
+    wrong = await client.post(
+        "/api/auth/login", json={"email": probe, "password": "bad-password"}
+    )
+    failed = data_of(wrong)
+    assert failed["ok"] is False
+    assert failed["message"] == authsvc.ERROR_INVALID
+    assert "还可尝试" not in failed["message"]
+    assert failed["remaining"] == authsvc.FAIL_LIMIT - 1
+    assert "还可尝试" in wrong.json()["message"], "信封顶层仍给 API 消费者完整文案"
+
+    # 新失败日志必须写真实墙钟（naive UTC），否则下一轮窗口判定会把它算成「过去」
+    latest = (
+        await dbsession.execute(select(LoginLog).order_by(LoginLog.id.desc()).limit(1))
+    ).scalar_one()
+    assert latest.created_at > frozen + timedelta(minutes=15)
+    assert abs((latest.created_at - utcnow()).total_seconds()) < 60

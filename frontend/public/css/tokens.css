@@ -31,6 +31,9 @@
   --color-surface: var(--color-paper);
   --color-surface-2: var(--color-canvas);
   --color-surface-3: #F1F3F6;
+  /* 文档桌面：纸张要在它上面"浮起来"，所以比 canvas / surface-3 再深一档。
+     只给「文档窗口」用（纸 = --color-paper），列表、卡片不要拿它当底色。 */
+  --color-desk: #E6E9ED;
   --color-text: var(--color-ink);
   --color-text-muted: var(--color-graphite);
   --color-text-faint: var(--color-lead);
@@ -111,6 +114,8 @@
   --color-surface: #14161A;
   --color-surface-2: #1B1E24;
   --color-surface-3: #22262D;
+  /* 深色下的桌面更深：白纸在深灰上才有"独立一页"的感觉 */
+  --color-desk: #0C0E12;
   --color-text: #F5F6F8;
   --color-text-muted: #A8AEB9;
   --color-text-faint: #6E7580;

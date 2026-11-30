@@ -1,6 +1,6 @@
-/** 云空间接口：列表、详情、上传（XHR）、新建文件夹、改名/移动、回收站、下载。 */
+/** 云空间接口：列表、详情、上传（XHR）、新建文件夹/文档、在线编辑、改名/移动、回收站、下载。 */
 
-import { del, get, post, uploadWithProgress } from './http'
+import { del, get, post, put, uploadWithProgress } from './http'
 
 /**
  * 目录列举。
@@ -70,16 +70,6 @@ export function renameNode(id, name) {
 }
 
 /**
- * 移动到其它目录。
- * @param {number} id 节点 id
- * @param {number|null} parentId 目标目录 id
- * @returns {Promise<{ok: boolean}>} 结果
- */
-export function moveNode(id, parentId) {
-  return post(`/api/files/${id}`, { action: 'move', parent_id: parentId })
-}
-
-/**
  * 软删除（进回收站）。
  * @param {number} id 节点 id
  * @returns {Promise<object>} `{ok, node_id, quota}`
@@ -116,6 +106,68 @@ export function emptyTrash(payload) {
 }
 
 /**
+ * 新建在线文档（Word / Excel / PPT / 纯文本）。
+ *
+ * 后端会写好初始内容（一行提示语 / 一行表头），因此新文件立刻可预览可下载，
+ * 不是 0 字节的空壳。
+ *
+ * @param {object} payload `{owner_type, owner_id, parent_id, kind, name}`
+ *   `kind` 取 `word|excel|ppt|text`；`name` 留空则用后端默认名。
+ * @returns {Promise<{node_id: number, name: string, kind: string, size_text: string, quota: object}>} 新建结果
+ */
+export function createDoc(payload) {
+  return post('/api/files/doc', payload)
+}
+
+/**
+ * 读取在线编辑所需的内容。
+ *
+ * `editable` 已经合入了「权限」与「内容可用性」（占位/不支持类型一律 false），
+ * 前端不需要再自己拼条件。`html` 只有 Word 有值：它是后端白名单消毒过的
+ * 受限富文本（字体/字号/颜色/对齐/列表），前端可以安全地 `v-html`。
+ *
+ * @param {number} id 节点 id
+ * @returns {Promise<{id: number, name: string, kind: string, text: string, html: string, editable: boolean, hint: string, size_text: string, truncated: boolean}>} 内容
+ */
+export function getContent(id) {
+  return get(`/api/files/${id}/content`)
+}
+
+/**
+ * 保存在线编辑的内容（整份覆盖原文件）。
+ *
+ * 两种入参形态都支持：
+ *   1. `saveContent(id, '纯文本')` —— 老的调用方式，等价于 `{text}`；
+ *   2. `saveContent(id, {html: '<p>…</p>'})` —— Word 富文本；
+ *      `saveContent(id, {text: '…'})` —— 显式纯文本（Excel / PPT / 文本）。
+ *
+ * 后端在同时收到两者时以 `html` 优先，且非 Word 类型会忽略 `html`，
+ * 所以这里不需要按类型分支，调用方给什么就是什么。
+ *
+ * @param {number} id 节点 id
+ * @param {string|{text?: string, html?: string}} payload 内容
+ * @returns {Promise<{ok: boolean, kind: string, size: number, size_text: string, quota: object}>} 保存结果
+ */
+export function saveContent(id, payload) {
+  const body = typeof payload === 'string' ? { text: payload } : payload || {}
+  return put(`/api/files/${id}/content`, body)
+}
+
+/**
+ * 复制节点到指定目录（「复制 + 粘贴」的粘贴动作）。
+ *
+ * 后端生成的是**副本**（同目录粘贴会自动去重成 `名称(1).ext`），不是移动；
+ * 文件夹会连子节点一起复制。
+ *
+ * @param {number} id 源节点 id
+ * @param {number|null} parentId 目标目录（null = 根）
+ * @returns {Promise<{node_id: number, name: string, size: number, size_text: string, quota: object}>} 副本
+ */
+export function copyNode(id, parentId = null) {
+  return post(`/api/files/${id}/copy`, { parent_id: parentId })
+}
+
+/**
  * 应用内下载地址（用 `<a href>` 触发，不要用 fetch+blob，否则 401 会变成"下载了一个 JSON 文件"）。
  * @param {number} id 节点 id
  * @returns {string} 下载 URL
@@ -124,16 +176,15 @@ export function downloadUrl(id) {
   return `/api/files/${id}/download`
 }
 
-export default {
-  listFiles,
-  fileDetail,
-  upload,
-  createFolder,
-  renameNode,
-  moveNode,
-  softDelete,
-  restore,
-  purge,
-  emptyTrash,
-  downloadUrl,
+/**
+ * 原始字节地址（内联预览用）：图片放大、视频播放、音频试听都指向它。
+ *
+ * 与 `downloadUrl` 的区别是响应头 `Content-Disposition: inline`——
+ * `<img src>` / `<video src>` 拿到 attachment 会拒绝渲染，只能下载。
+ *
+ * @param {number} id 节点 id
+ * @returns {string} 内联预览 URL
+ */
+export function rawUrl(id) {
+  return `/api/files/${id}/raw`
 }

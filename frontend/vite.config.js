@@ -3,21 +3,24 @@ import vue from '@vitejs/plugin-vue'
 import { fileURLToPath, URL } from 'node:url'
 
 /**
- * 构建/开发两套 base —— 与 `createWebHistory('/')` **故意不一致**：
- * - 资源 URL 在 `base` 下解析：生产为 `/static/dist/assets/*`（由 FastAPI 的 StaticFiles 托管）；
- * - 路由 URL 由 `createWebHistory('/')` 决定，永远是 `/space` 而不是 `/static/dist/space`。
+ * 前后端**彻底分离**：前端自己构建、自己部署，后端只提供 `/api/*` 与两个二进制端点。
  *
- * ⚠️ 不要把 `import.meta.env.BASE_URL` 传给 `createWebHistory`，否则生产刷新即 404。
+ * - `base: '/'`：产物直接部署在站点根下（nginx / `vite preview` / 任意静态服务器）；
+ * - `outDir: 'dist'`：产物留在 frontend 自己的目录里，**不再往 app/static 里塞**；
+ * - 设计系统 CSS 放在 `frontend/public/css/`，由 public 原样拷贝到 `dist/css/`。
+ *
+ * 开发期浏览器只跟 5173 说话，下面几条代理把需要后端的请求转发到 8000。
+ * 后端端口只在这一个文件里出现（dev 与 preview 各一份），改端口记得两处同步。
  */
-export default defineConfig(({ command }) => ({
+export default defineConfig({
   plugins: [vue()],
-  base: command === 'build' ? '/static/dist/' : '/',
+  base: '/',
   resolve: {
     alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) },
   },
   build: {
-    outDir: '../app/static/dist', // 相对 frontend/ 解析 → app/static/dist
-    emptyOutDir: true, // 目标在 root 之外，必须显式声明
+    outDir: 'dist',
+    emptyOutDir: true,
     assetsDir: 'assets',
     target: 'es2020',
     sourcemap: false,
@@ -29,7 +32,18 @@ export default defineConfig(({ command }) => ({
     proxy: {
       '/api': { target: 'http://127.0.0.1:8000', changeOrigin: false },
       '/thumb': { target: 'http://127.0.0.1:8000', changeOrigin: false },
-      '/static': { target: 'http://127.0.0.1:8000', changeOrigin: false },
+      // 审计 CSV 不在 /api 下，不代理会被 SPA fallback 成 index.html（下载下来是一坨 HTML）
+      '^/admin/audit/export\\.csv': { target: 'http://127.0.0.1:8000', changeOrigin: false },
     },
   },
-}))
+  // `npm run preview` 也要能打通后端（否则预览时登录、缩略图全挂）
+  preview: {
+    port: 4173,
+    proxy: {
+      '/api': { target: 'http://127.0.0.1:8000', changeOrigin: false },
+      '/thumb': { target: 'http://127.0.0.1:8000', changeOrigin: false },
+      // 审计 CSV 不在 /api 下，不代理会被 SPA fallback 成 index.html（下载下来是一坨 HTML）
+      '^/admin/audit/export\\.csv': { target: 'http://127.0.0.1:8000', changeOrigin: false },
+    },
+  },
+})

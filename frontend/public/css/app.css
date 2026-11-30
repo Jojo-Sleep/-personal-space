@@ -133,11 +133,11 @@ table {
   letter-spacing: var(--tracking-display);
 }
 
+/* 品牌 mark 由 <AppLogo> 绘制（双框错位），这里只留尺寸，不要描边。 */
 .sidebar__logo {
+  flex: none;
   width: 24px;
   height: 24px;
-  border-radius: 6px;
-  border: 2px solid var(--color-text);
 }
 
 .sidebar__switch {
@@ -563,11 +563,46 @@ table {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  height: 44px;
+  /* 高度由内容决定，只兜住单行的 44px。
+     写死 `height: 44px` 会把多行 textarea（rows=3 ≈ 100px）从中间截断，
+     placeholder 第一行就压在边框上——见下面的 `--area` 修饰类。 */
+  min-height: 44px;
   padding: 0 var(--space-3);
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-control);
   background: var(--color-surface);
+}
+
+/* 多行输入（textarea）：容器纵向撑开并让控件自己决定高度。
+   加了 `.field__row--area` 之后行高不再由 44px 决定，`rows` 说了算。 */
+.field__row--area {
+  align-items: stretch;
+  padding: var(--space-2) var(--space-3);
+}
+
+/* `.field__row` 自己就是输入框的外壳（有边框、有内边距），
+   里面的控件必须脱掉自己的边框，否则会出现「框套框」。
+   `.field__input` 本来就没有边框，`.select` 之前漏了这一步。
+   `align-self: stretch` 是必须的：去掉边框后 select 只剩一行字高（≈21px），
+   不拉伸的话整行 44px 里只有中间 21px 能点开下拉。 */
+.field__row > .select {
+  flex: 1;
+  align-self: stretch;
+  width: auto;
+  height: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+/* 多行输入（textarea）复用 `.field__input`：它要按 rows 决定高度，
+   不能被单行的 `min-width/line-height` 约束卡住。只对 `--area` 生效，
+   单行 input 的外观保持不变。 */
+.field__row--area > .field__input {
+  min-height: 0;
+  padding: 0;
+  line-height: var(--leading-body);
+  resize: vertical;
 }
 
 .field__row:focus-within {
@@ -1986,10 +2021,9 @@ html[data-vp="390"] .modal__card,
 }
 
 .login-brand__mark {
+  flex: none;
   width: 24px;
   height: 24px;
-  border: 2px solid var(--color-surface);
-  border-radius: 6px;
 }
 
 .login-brand__name {
@@ -2086,34 +2120,6 @@ html[data-vp="390"] .modal__card,
   margin-bottom: var(--space-3);
 }
 
-.login-passkey {
-  height: 44px;
-}
-
-.login-divider {
-  position: relative;
-  margin: var(--space-4) 0;
-  text-align: center;
-  font-size: var(--text-xs);
-  color: var(--color-text-faint);
-}
-
-.login-divider::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 50%;
-  height: 1px;
-  background: var(--color-border);
-}
-
-.login-divider span {
-  position: relative;
-  padding: 0 var(--space-2);
-  background: var(--color-surface);
-}
-
 .login-fields .field {
   margin-bottom: var(--space-3);
 }
@@ -2149,10 +2155,6 @@ html[data-vp="390"] .modal__card,
 .login-captcha {
   margin-top: var(--space-2);
   color: var(--color-warn);
-}
-
-.login-sso {
-  margin-top: var(--space-3);
 }
 
 .login-security {
@@ -2553,9 +2555,6 @@ html[data-vp="390"] .modal__card,
     border-top: 1px solid var(--color-border);
   }
 
-  .login-sso {
-    margin-bottom: var(--space-4);
-  }
 }
 
 /* 强制移动（?viewport=390）：与上面媒体查询保持等价 */
@@ -3522,6 +3521,11 @@ html[data-vp="390"] .note-doc,
 .space-links__head {
   display: flex;
   align-items: center;
+}
+
+/* R7：标题在左、按钮在右（只新增这一条，不覆盖上面的既有规则） */
+.space-links__head .btn {
+  margin-left: auto;
 }
 
 .link-card {

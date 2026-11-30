@@ -176,6 +176,11 @@ export function put(path, body, options = {}) {
   return request(path, { ...options, method: 'PUT', body })
 }
 
+/** PATCH 便捷方法（部分更新，如 `PATCH /api/me`）。 */
+export function patch(path, body, options = {}) {
+  return request(path, { ...options, method: 'PATCH', body })
+}
+
 /** DELETE 便捷方法。 */
 export function del(path, body, options = {}) {
   return request(path, { ...options, method: 'DELETE', body })
@@ -244,5 +249,3 @@ export function uploadWithProgress(path, formData, onProgress) {
     xhr.send(formData)
   })
 }
-
-export default { request, get, post, put, del, uploadWithProgress, ApiError, messageOf }

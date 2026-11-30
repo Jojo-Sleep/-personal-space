@@ -1,14 +1,15 @@
-"""`/` 之外仍需要后端直接提供的三条显式路由。
+"""后端仅剩的两条非 JSON 端点。
 
-B7 删掉 SSR 之后，只有这三条不能被 SPA 接管：
+前后端分离后，页面与静态资源全部由 `frontend/` 独立部署，后端只保留这两条
+**不能用 fetch 取回**的二进制/流式端点：
 
 1. `GET /thumb/{node_id}` —— SPA 的 `<img src="/thumb/7">` 直接指向它，返回 PNG 二进制；
    未登录 **401 JSON**、非成员 **404**（不泄露存在性）。
-2. `GET /admin/audit/export.csv` —— 审计导出是流式 CSV（带 BOM），必须由后端生成；
+2. `GET /admin/audit/export.csv` —— 审计导出是流式 CSV（带 BOM），由后端生成；
    前端用 `<a download href="/admin/audit/export.csv?...">` 触发，不能走 fetch。
-3. `GET /favicon.ico` —— 浏览器自动请求，302 到静态 SVG。
 
-其余页面路由全部交给 `app/main.py` 的 SPA fallback（返回 `dist/index.html`）。
+其余路径一律不存在（404 JSON）—— 后端不再有 SPA fallback；唯一例外是 `/`，
+它回一段 `API_ONLY` 的 JSON 指路牌（见 `app/main.py`），同样不含 HTML。
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import RedirectResponse, Response
+from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api import api_admin
@@ -119,17 +120,6 @@ async def admin_audit_export(
             "X-Export-Rows": str(count),
         },
     )
-
-
-# ---------------------------------------------------------------------------
-# 3. favicon
-# ---------------------------------------------------------------------------
-
-
-@router.get("/favicon.ico", include_in_schema=False)
-async def favicon():
-    """把浏览器默认请求转到静态 SVG 图标。"""
-    return RedirectResponse(url="/static/img/favicon.svg", status_code=302)
 
 
 __all__ = ["router"]

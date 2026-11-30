@@ -1,8 +1,7 @@
 """后台权限隔离：只读审计员对写接口全 403，超管同样操作成功。
 
-全部断言在 `/api/*` 与两条显式后端路由（`/admin/audit/export.csv`、`/api/admin/audit/export.csv`）上。
-后台页面路由已由 SPA 承担（任何身份都是 200 空壳），「UI 隐藏」由 `meta.cap` 在前端做，
-「API 403」由本文件守住——两者是双保险，缺一不可。
+全部断言在 `/api/*` 与唯一保留的非 JSON 端点 `GET /admin/audit/export.csv` 上。
+「UI 隐藏」由前端 `meta.cap` 做，「API 403」由本文件守住——两者是双保险，缺一不可。
 """
 
 from __future__ import annotations
@@ -45,14 +44,11 @@ async def test_auditor_blocked_on_user_write(auth_client):
 
 
 async def test_auditor_blocked_on_export(auth_client):
-    """只读审计员导出 CSV → 403（导出属 audit:export；JSON 与页面两条路径都要拦）。"""
+    """只读审计员导出 CSV → 403（导出属 audit:export）。"""
     auditor = await auth_client("auditor@zhiyuan.dev")
 
-    api = await auditor.get("/api/admin/audit/export.csv")
     page = await auditor.get("/admin/audit/export.csv")
 
-    assert api.status_code == 403
-    assert api.json()["code"] == "FORBIDDEN"
     assert page.status_code == 403
 
 
@@ -107,26 +103,6 @@ async def test_superadmin_can_export(auth_client):
     header = response.text.lstrip("\ufeff").splitlines()[0]
     assert "序号" in header and "本行哈希" in header
     assert int(response.headers["X-Export-Rows"]) > 0
-
-    as_json = await admin.get("/api/admin/audit/export.csv")
-    assert as_json.status_code == 200
-    assert as_json.json()["data"]["rows"] > 0
-
-
-async def test_documented_api_export_path_contract(auth_client):
-    """架构 §6.2 契约路径 `GET /api/audit/export.csv` 必须可用且返回 CSV 流。"""
-    admin = await auth_client("admin@zhiyuan.dev")
-    auditor = await auth_client("auditor@zhiyuan.dev")
-
-    response = await admin.get("/api/audit/export.csv")
-
-    assert response.status_code == 200
-    assert "text/csv" in response.headers["content-type"]
-    header = response.text.lstrip("\ufeff").splitlines()[0]
-    assert "序号" in header
-
-    denied = await auditor.get("/api/audit/export.csv")
-    assert denied.status_code == 403
 
 
 async def test_export_writes_itself_to_audit_chain(auth_client, dbsession):

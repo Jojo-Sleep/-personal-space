@@ -8,6 +8,7 @@
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 
+import AppLogo from '@/components/AppLogo.vue'
 import Avatar from '@/components/Avatar.vue'
 import Icon from '@/components/Icon.vue'
 import { ADMIN_NAV_GROUPS } from '@/utils/brand'
@@ -43,7 +44,7 @@ const pendingMail = computed(() => (auth.admin ? auth.admin.pending_mail : 0))
   <div class="admin-shell">
     <aside class="admin-sidebar" aria-label="后台导航">
       <router-link class="admin-sidebar__brand" to="/admin">
-        <span class="admin-sidebar__logo" aria-hidden="true"></span>
+        <AppLogo class="admin-sidebar__logo" />
         <span class="admin-sidebar__brand-text">{{ auth.brand.app_name_admin }}</span>
       </router-link>
 

@@ -59,7 +59,7 @@ boot().catch((error) => {
   const bootLayer = document.getElementById('boot')
   if (bootLayer) {
     bootLayer.innerHTML =
-      '<span class="boot__brand">知远空间</span>' +
+      '<span class="boot__brand">共享空间</span>' +
       '<span class="boot__hint">页面初始化失败，请刷新重试（' +
       String((error && error.message) || '未知错误') +
       '）</span>'

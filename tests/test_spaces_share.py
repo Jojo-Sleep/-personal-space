@@ -12,7 +12,7 @@ import pytest
 from sqlalchemy import select
 
 from app.models.space import SpaceMember
-from conftest import LIN_EMAIL, VIEWER_EMAIL, data_of
+from conftest import LIN_EMAIL, VIEWER_EMAIL, data_of, err_of
 
 pytestmark = pytest.mark.asyncio
 
@@ -208,3 +208,147 @@ async def test_disabled_link_becomes_invalid(client, auth_client):
     state = data_of(await client.get(f"/api/share/{SHARE_CODE}"))
     assert state["state"] == "invalid"
     assert state["link"] is None
+
+
+# ---------------------------------------------------------------------------
+# R8：成员侧链接卡给出提取码 / 归属；R9：PATCH 改设置
+# ---------------------------------------------------------------------------
+
+
+async def _links_of(auth_client, space_id: int = SPACE_ID) -> dict[str, dict]:
+    """`GET /api/spaces/{id}` 的 `links`，按 `code` 索引。"""
+    owner = await auth_client(LIN_EMAIL)
+    data = data_of(await owner.get(f"/api/spaces/{space_id}"))
+    return {link["code"]: link for link in data["links"]}
+
+
+async def test_link_payload_exposes_access_code_and_owner(auth_client):
+    """`design-a7f3`（需码）带 `access_code=4826`；`hw-3k9d`（无码）为 `None`。
+
+    `space_id` 是"这条链接属于哪个空间"——`hw-3k9d` 属于空间 2 却挂在空间 1 的
+    列表上，前端靠它把这卡置为「只能查看」。
+    """
+    links = await _links_of(auth_client)
+
+    design = links[SHARE_CODE]
+    assert design["need_code"] is True
+    assert design["access_code"] == "4826", "成员侧必须能看到提取码，否则无法告知访客"
+    assert design["space_id"] == SPACE_ID
+    assert design["node_id"] is None
+
+    dropbox = links[DROPBOX_CODE]
+    assert dropbox["need_code"] is False
+    assert dropbox["access_code"] is None, "不需提取码时恒为 None"
+    assert dropbox["space_id"] == 2, "投递箱属于空间 2（演示数据跨空间挂载）"
+
+
+async def test_public_share_payload_never_leaks_access_code(client):
+    """公开路由响应里不得出现 `access_code` 字段，也不得出现码值本身。
+
+    这是 R8 的安全边界：`_link_payload` 加了 `access_code` 之后，
+    一旦有人把它复用到 `app/api/share.py`，提取码机制就整体作废。
+    """
+    for code in (SHARE_CODE, DROPBOX_CODE):
+        gate = await client.get(f"/api/share/{code}")
+        assert gate.status_code == 200
+        assert "access_code" not in gate.text, f"{code} 的公开响应泄露了 access_code 字段"
+        assert '"4826"' not in gate.text, f"{code} 的公开响应泄露了码值"
+
+    # 验证后进入 browse 态，仍然不能出现
+    data_of(await client.post(f"/api/share/{SHARE_CODE}/verify", json={"access_code": "4826"}))
+    browsed = await client.get(f"/api/share/{SHARE_CODE}")
+    assert browsed.status_code == 200
+    assert "access_code" not in browsed.text
+    assert '"4826"' not in browsed.text
+
+
+async def test_patch_share_requires_reshare_privilege(auth_client):
+    """只读成员（李潇）改设置 → 403；不存在的链接 → 404。"""
+    viewer = await auth_client(VIEWER_EMAIL)
+
+    forbidden = await viewer.patch("/api/shares/1", json={"title": "偷改"})
+
+    assert forbidden.status_code == 403
+    assert err_of(forbidden)["code"] == "FORBIDDEN"
+
+    missing = await viewer.patch("/api/shares/9999", json={"title": "偷改"})
+    assert missing.status_code == 404
+
+
+async def test_patch_share_updates_mode_and_expiry(auth_client):
+    """改 `mode` 后 `mode_text` 立刻变；`expires_in=0` → `expires_at is None`。"""
+    owner = await auth_client(LIN_EMAIL)
+
+    updated = data_of(
+        await owner.patch("/api/shares/1", json={"mode": "download", "expires_in": 0})
+    )
+    share = updated["share"]
+
+    assert share["mode"] == "download"
+    assert share["mode_text"] == "可下载"
+    assert share["mode_upload"] is False
+    assert share["expires_at"] is None, "0 = 不限期"
+    assert share["expiry_text"] == "不限期"
+    assert share["access_code"] == "4826", "没动提取码就不该变"
+
+    # 再拉一次空间详情，确认列表里也是新值（不是只在响应里改）
+    links = await _links_of(auth_client)
+    assert links[SHARE_CODE]["mode"] == "download"
+    assert links[SHARE_CODE]["expiry_text"] == "不限期"
+
+
+async def test_patch_share_turns_off_access_code(client, auth_client):
+    """`need_code=false` → 提取码清空，公开页直接进 `browse` 态。"""
+    owner = await auth_client(LIN_EMAIL)
+
+    updated = data_of(await owner.patch("/api/shares/1", json={"need_code": False}))
+
+    assert updated["share"]["need_code"] is False
+    assert updated["share"]["access_code"] is None, "关掉提取码必须清空旧码"
+
+    state = data_of(await client.get(f"/api/share/{SHARE_CODE}"))
+    assert state["state"] == "browse", "不需要提取码时不该再进 gate 态"
+    assert state["link"]["need_code"] is False
+
+
+async def test_patch_share_reset_code_changes_it(client, auth_client):
+    """`reset_code=true` → 换一个新码，旧码 verify 失败。"""
+    owner = await auth_client(LIN_EMAIL)
+
+    old_code = (await _links_of(auth_client))[SHARE_CODE]["access_code"]
+    assert old_code == "4826"
+
+    updated = data_of(await owner.patch("/api/shares/1", json={"reset_code": True}))
+    new_code = updated["share"]["access_code"]
+
+    assert new_code is not None
+    assert new_code != old_code, "重置必须换一个码"
+    assert len(new_code) == 4 and new_code.isdigit()
+
+    stale = data_of(
+        await client.post(f"/api/share/{SHARE_CODE}/verify", json={"access_code": old_code})
+    )
+    assert stale["ok"] is False, "旧码必须立刻失效"
+
+    fresh = data_of(
+        await client.post(f"/api/share/{SHARE_CODE}/verify", json={"access_code": new_code})
+    )
+    assert fresh["ok"] is True
+
+
+async def test_patch_share_rejects_illegal_values(auth_client):
+    """`mode` / `expires_in` / `title` 非法值一律 422 `VALIDATION_ERROR`。"""
+    owner = await auth_client(LIN_EMAIL)
+
+    bad_mode = await owner.patch("/api/shares/1", json={"mode": "admin"})
+    assert bad_mode.status_code == 422
+    assert err_of(bad_mode)["code"] == "VALIDATION_ERROR"
+
+    bad_expiry = await owner.patch("/api/shares/1", json={"expires_in": 5})
+    assert bad_expiry.status_code == 422
+
+    empty_title = await owner.patch("/api/shares/1", json={"title": "   "})
+    assert empty_title.status_code == 422
+
+    long_title = await owner.patch("/api/shares/1", json={"title": "长" * 121})
+    assert long_title.status_code == 422

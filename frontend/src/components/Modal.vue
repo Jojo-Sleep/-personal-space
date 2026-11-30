@@ -22,6 +22,14 @@ const props = defineProps({
   okDisabled: { type: Boolean, default: false },
   /** 确认按钮语气：`primary` | `danger`。 */
   okTone: { type: String, default: 'primary' },
+  /**
+   * 自定义层级（可选）。
+   *
+   * 所有弹层都是 `<Teleport to="body">` 的 `.modal`，默认 `--z-modal`；同层级时
+   * DOM 顺序靠后者覆盖靠前者。需要压在常规弹窗之上时（例如确认框要盖住正在开的
+   * 业务弹窗）传一个更大的数字进来，不要改 `app.css` 的层级令牌。
+   */
+  z: { type: [Number, String], default: null },
 })
 
 const emit = defineEmits(['close', 'ok'])
@@ -42,7 +50,7 @@ function onBackdrop(event) {
 
 <template>
   <Teleport to="body">
-    <div v-if="open" class="modal" @click="onBackdrop">
+    <div v-if="open" class="modal" :style="z ? { zIndex: z } : null" @click="onBackdrop">
       <div class="modal__card modal-card" role="dialog" aria-modal="true" :aria-label="title || '对话框'">
         <div class="modal-card__head">
           <h2 class="modal-card__title">{{ title }}</h2>

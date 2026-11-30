@@ -52,7 +52,8 @@ async def test_ac03_first_screen_six_blocks(auth_client):
     assert len(data["todos"]) == 4
     assert len(data["recent_notes"]) == 3
     assert len(data["activities"]) == 3
-    assert len(data["spaces"]) == 4
+    # 只列「我参与的空间」：lin 在设计共建 + 2026 校招（另两个他没被邀请）
+    assert [space["name"] for space in data["spaces"]] == ["设计共建", "2026 校招"]
 
 
 async def test_ac03_todo_progress_updates_and_persists(auth_client):

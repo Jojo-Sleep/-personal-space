@@ -31,7 +31,7 @@ const tokenColors = [
 
 /** 字号阶梯。 */
 const typeScale = [
-  { token: '--text-h1', size: '28px', weight: '600', tracking: '-0.02em', sample: '知远空间' },
+  { token: '--text-h1', size: '28px', weight: '600', tracking: '-0.02em', sample: '共享空间' },
   { token: '--text-h2', size: '22px', weight: '600', tracking: '-0.02em', sample: '最近文件' },
   { token: '--text-h3', size: '18px', weight: '600', tracking: '-0.01em', sample: '待办与动态' },
   { token: '--text-body', size: '15px', weight: '400', tracking: '0', sample: '把文件、笔记和共享放在同一个安静的地方' },
@@ -124,7 +124,7 @@ const chips = [
           <p class="type-sample__label meta">
             标题 · Inter Tight Semibold · {{ typeScale[0].size }} / {{ typeScale[0].tracking }}
           </p>
-          <p class="type-sample__display">知远空间</p>
+          <p class="type-sample__display">共享空间</p>
           <p class="type-sample__sub">最近文件</p>
         </div>
         <div class="type-sample">

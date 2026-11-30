@@ -1,7 +1,7 @@
 {
   "name": "frontend",
   "version": "1.0.0",
-  "description": "知远空间 Vue 3 SPA（Vite 构建，产物直落 app/static/dist）",
+  "description": "共享空间 Vue 3 SPA（Vite 构建，产物直落 app/static/dist）",
   "private": true,
   "type": "module",
   "scripts": {

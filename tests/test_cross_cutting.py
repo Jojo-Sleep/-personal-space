@@ -2,11 +2,11 @@
 
 两条与 SSR 版不同的语义（迁移设计 §6.4、§9.2）：
 
-1. **主题不再渲染进 HTML**：`<html data-theme>` 由 `frontend/index.html` 的内联脚本
-   按 Cookie 预设，服务端权威值只在 `GET /api/bootstrap.data.theme`。所以断言
-   「Cookie 写入 + bootstrap 回读一致」，而不是断言页面字符串。
-2. **`/s/*` 的 Origin 豁免已取消**：`/s/` 下不再承载任何后端路由，
-   分享页的写操作走 `/api/share/*`，必须通过同源校验。
+1. **主题不再由后端渲染**：`<html data-theme>` 由 `frontend/index.html` 的内联脚本
+   按 Cookie 预设（前端产物自己托管），服务端权威值只在 `GET /api/bootstrap.data.theme`。
+   所以断言「Cookie 写入 + bootstrap 回读一致」，而不是断言任何 HTML 字符串。
+2. **`/s/*` 下没有任何后端路由**：分享页的读写全部走 `/api/share/*`，
+   并且必须通过同源校验（`/s/` 的 Origin 豁免已取消）。
 """
 
 from __future__ import annotations
@@ -107,10 +107,6 @@ async def test_theme_preference_lands_in_cookie_and_bootstrap(auth_client):
     assert http_client.cookies.get("zs_theme") == "dark"
     assert data_of(await http_client.get("/api/bootstrap"))["theme"] == "dark"
 
-    # 页面壳本身不预置主题（避免把用户偏好烘进静态文件）
-    page = await http_client.get("/space")
-    assert 'data-theme="dark"' not in page.text.replace("\n", "")
-
 
 async def test_theme_value_is_validated(auth_client):
     """非法主题值 → 422（不静默降级）。"""
@@ -182,20 +178,17 @@ async def test_old_share_routes_are_gone(client):
 
     用**行为**断言而不是翻路由表：本项目的 FastAPI 版本把 `include_router` 收成了
     嵌套对象（`app.routes` 顶层看不到 `/api/*`），翻表会得到假阴性。
-    真正的判据是：
-    - `GET /s/.../download/1` 现在落到 SPA fallback（返回 HTML 壳，不再是二进制流）；
-    - `POST /s/hw-3k9d/upload` 现在没有路由（catch-all 只注册了 GET → 405）。
+    真正的判据是：`/s/` 下既没有 GET 也没有 POST 路由 ——
+    前后端分离后连 SPA fallback 都没有了，两者都必须是 404 JSON。
     """
-    html = await client.get("/s/design-a7f3/download/1")
-    assert html.status_code == 200
-    assert html.headers["content-type"].startswith("text/html"), (
-        "旧的 /s/*/download/* 仍是后端路由（应已收进 /api/share/）"
-    )
+    download = await client.get("/s/design-a7f3/download/1")
+    assert download.status_code == 404, "旧的 /s/*/download/* 仍是后端路由（应已收进 /api/share/）"
+    assert download.headers["content-type"].startswith("application/json")
 
     upload = await client.post(
         "/s/hw-3k9d/upload", files={"file": ("qa.txt", b"x", "text/plain")}
     )
-    assert upload.status_code == 405, "旧的 POST /s/*/upload 仍存在（应已收进 /api/share/）"
+    assert upload.status_code == 404, "旧的 POST /s/*/upload 仍存在（应已收进 /api/share/）"
 
 
 # ---------------------------------------------------------------------------

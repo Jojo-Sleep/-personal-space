@@ -90,12 +90,5 @@ export const useToastStore = defineStore('toast', {
       }
       return this.push({ message, tone: 'error', timeout: 3200 })
     },
-
-    /** 清空全部提示。 */
-    clear() {
-      this.items = []
-    },
   },
 })
-
-export default useToastStore

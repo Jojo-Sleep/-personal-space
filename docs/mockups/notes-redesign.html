@@ -1,0 +1,1273 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>备忘录重构 · 可点界面稿（方案 B）</title>
+<style>
+/* ==========================================================================
+   设计令牌 —— 逐字抄自 frontend/public/css/tokens.css 的 :root
+   （本项目唯一允许出现 HEX 的文件是 tokens.css；本稿不新增任何色值）
+   ========================================================================== */
+:root {
+  /* ---- 原始色板（6 中性 + 2 信号，PRD §6.0） ---- */
+  --color-paper: #FFFFFF;
+  --color-canvas: #F7F8FA;
+  --color-hairline: #E8EAEE;
+  --color-lead: #9AA1AC;
+  --color-graphite: #5C6370;
+  --color-ink: #14161A;
+  --color-moss: #3D8A5A;
+  --color-ochre: #B4703C;
+
+  /* ---- 加深变体：正文尺寸下的可读文字色（PRD N7） ---- */
+  --color-moss-strong: #2E6B46;
+  --color-ochre-strong: #8F5527;
+  --color-moss-soft: #EAF3EE;
+  --color-ochre-soft: #F8EEE6;
+
+  /* ---- 语义别名（组件只准用这一层） ---- */
+  --color-bg: var(--color-canvas);
+  --color-surface: var(--color-paper);
+  --color-surface-2: var(--color-canvas);
+  --color-surface-3: #F1F3F6;
+  --color-desk: #E6E9ED;
+  --color-text: var(--color-ink);
+  --color-text-muted: var(--color-graphite);
+  --color-text-faint: var(--color-lead);
+  --color-border: var(--color-hairline);
+  --color-border-strong: #D8DCE3;
+  --color-focus: var(--color-ink);
+  --color-success: var(--color-moss-strong);
+  --color-warn: var(--color-ochre-strong);
+  --color-success-bg: var(--color-moss-soft);
+  --color-warn-bg: var(--color-ochre-soft);
+  --color-danger: #A33A32;
+  --color-warn-border: #D9A97F;
+  --color-overlay: rgba(20, 22, 26, 0.44);
+  --color-shadow: rgba(20, 22, 26, 0.08);
+
+  /* ---- 间距（基准 4） ---- */
+  --space-1: 4px;  --space-2: 8px;  --space-3: 12px; --space-4: 16px;
+  --space-5: 20px; --space-6: 24px; --space-8: 32px; --space-10: 40px;
+  --space-12: 48px;
+
+  /* ---- 圆角（4 档） ---- */
+  --radius-card: 12px;
+  --radius-control: 10px;
+  --radius-code: 8px;
+  --radius-pill: 100px;
+
+  /* ---- 字体 ---- */
+  --font-display: "Inter Tight", "Inter", system-ui, "Segoe UI", "PingFang SC",
+    "Microsoft YaHei", sans-serif;
+  --font-body: "Inter", system-ui, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, "Courier New", monospace;
+  --tracking-display: -0.02em;
+  --tracking-tight: -0.01em;
+  --tracking-mono: 0.01em;
+  --text-h1: 28px;  --text-h2: 22px;  --text-h3: 18px;
+  --text-body: 15px; --text-sm: 13px; --text-xs: 11px;
+  --leading-body: 1.55;
+  --leading-tight: 1.3;
+
+  /* ---- 布局尺寸 ---- */
+  --sidebar-w: 240px;
+  --topbar-h: 64px;
+  --drawer-w: 360px;
+  --tabbar-h: 56px;
+  --content-max: 1180px;
+
+  /* ---- 层级 ---- */
+  --z-drawer: 40;
+  --z-modal: 50;
+  --z-toast: 60;
+  --z-tabbar: 30;
+}
+
+/* ==========================================================================
+   稿子自身的外壳（不属于产品 UI，仅为方便评审）
+   ========================================================================== */
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body {
+  background: var(--color-desk);
+  color: var(--color-text);
+  font-family: var(--font-body);
+  font-size: var(--text-body);
+  line-height: var(--leading-body);
+  -webkit-font-smoothing: antialiased;
+}
+
+.topbar-mock {
+  position: sticky; top: 0; z-index: 100;
+  display: flex; align-items: center; gap: var(--space-3);
+  padding: var(--space-2) var(--space-4);
+  background: var(--color-ink);
+  color: var(--color-paper);
+}
+.topbar-mock__brand {
+  font-family: var(--font-display); font-size: var(--text-sm); font-weight: 600;
+  letter-spacing: var(--tracking-display); white-space: nowrap;
+}
+.topbar-mock__brand em { font-style: normal; color: var(--color-lead); font-weight: 400; }
+.tabs { display: flex; gap: var(--space-1); flex-wrap: wrap; }
+.tab {
+  height: 30px; padding: 0 var(--space-3);
+  border: 1px solid transparent; border-radius: var(--radius-pill);
+  background: transparent; color: #C9CDD4;
+  font-family: var(--font-body); font-size: var(--text-xs); cursor: pointer;
+  white-space: nowrap;
+}
+.tab:hover { background: #262A31; color: var(--color-paper); }
+.tab[aria-selected="true"] { background: var(--color-paper); color: var(--color-ink); font-weight: 600; }
+.topbar-mock__hint {
+  margin-left: auto; color: var(--color-lead);
+  font-family: var(--font-mono); font-size: var(--text-xs); white-space: nowrap;
+}
+
+#stage { padding: var(--space-4); }
+.screen[hidden] { display: none; }
+.fit-wrap { position: relative; width: 100%; overflow: hidden; }
+.fit { position: absolute; top: 0; left: 0; transform-origin: top left; }
+.screen__label {
+  display: flex; align-items: baseline; gap: var(--space-2);
+  margin: 0 0 var(--space-2); font-family: var(--font-display);
+  font-size: var(--text-sm); font-weight: 600; color: var(--color-text);
+}
+.screen__label span { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--color-text-faint); font-weight: 400; }
+
+/* 角落标注：11px 灰字，给工程师看尺寸（放在框的下沿右侧，不遮内容） */
+.anno {
+  margin-top: 8px; padding: 6px 10px;
+  border: 1px dashed var(--color-border-strong);
+  border-radius: var(--radius-code);
+  background: color-mix(in srgb, var(--color-paper) 92%, transparent);
+  color: var(--color-text-faint);
+  font-family: var(--font-mono); font-size: 11px; line-height: 1.5;
+  text-align: right;
+}
+.anno b { color: var(--color-warn); font-weight: 600; }
+
+/* ==========================================================================
+   产品外壳：1440 × 900 桌面框
+   ========================================================================== */
+.app {
+  display: grid; grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+  width: 1440px; height: 900px; overflow: hidden;
+  background: var(--color-bg); border-radius: var(--radius-card);
+  border: 1px solid var(--color-border-strong);
+  box-shadow: 0 18px 48px var(--color-shadow);
+}
+
+.i { width: 18px; height: 18px; flex: none; display: block; }
+.i--14 { width: 14px; height: 14px; }
+.i--16 { width: 16px; height: 16px; }
+
+/* ---- 侧栏 ---- */
+.sidebar {
+  display: flex; flex-direction: column; gap: var(--space-4);
+  padding: var(--space-4) var(--space-3);
+  background: var(--color-surface);
+  border-right: 1px solid var(--color-border);
+}
+.brand { display: flex; align-items: center; gap: var(--space-2); padding: 0 var(--space-2); }
+.brand__logo {
+  width: 28px; height: 28px; border-radius: var(--radius-code);
+  display: grid; place-items: center;
+  background: var(--color-ink); color: var(--color-paper);
+  font-family: var(--font-display); font-size: var(--text-sm); font-weight: 700;
+}
+.brand__name { font-family: var(--font-display); font-size: var(--text-sm); font-weight: 600; letter-spacing: var(--tracking-display); }
+.nav { display: flex; flex-direction: column; gap: 2px; }
+.nav-item {
+  position: relative; display: flex; align-items: center; gap: var(--space-3);
+  height: 38px; padding: 0 var(--space-3);
+  border-radius: var(--radius-control);
+  color: var(--color-text-muted); font-size: var(--text-sm);
+}
+.nav-item--active { background: var(--color-surface-2); color: var(--color-text); font-weight: 600; }
+.nav-item--active::before {
+  content: ""; position: absolute; left: 0; top: 9px; bottom: 9px;
+  width: 3px; border-radius: var(--radius-pill); background: var(--color-ink);
+}
+.nav-item__count { margin-left: auto; font-family: var(--font-mono); font-size: var(--text-xs); color: var(--color-text-faint); }
+.sidebar__foot { margin-top: auto; display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3) var(--space-2) 0; border-top: 1px solid var(--color-border); }
+.meta { margin: 0; font-family: var(--font-mono); font-size: var(--text-xs); color: var(--color-text-faint); letter-spacing: var(--tracking-mono); }
+.quota { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--color-text-muted); }
+.bar { height: 4px; border-radius: var(--radius-pill); background: var(--color-surface-3); overflow: hidden; }
+.bar > i { display: block; height: 100%; width: 17%; background: var(--color-ink); }
+
+/* ---- 顶栏 ---- */
+.main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.appbar {
+  display: flex; align-items: center; gap: var(--space-3);
+  height: var(--topbar-h); padding: 0 var(--space-6);
+  border-bottom: 1px solid var(--color-border); background: var(--color-surface);
+}
+.crumbs { font-size: var(--text-sm); color: var(--color-text-muted); }
+.crumbs b { color: var(--color-text); font-weight: 600; }
+.appbar__spacer { flex: 1; }
+.searchbox {
+  display: flex; align-items: center; gap: var(--space-2);
+  width: 260px; height: 34px; padding: 0 var(--space-3);
+  border: 1px solid var(--color-border); border-radius: var(--radius-control);
+  background: var(--color-surface-2);
+  color: var(--color-text-faint); font-size: var(--text-sm);
+}
+.searchbox kbd {
+  margin-left: auto; font-family: var(--font-mono); font-size: var(--text-xs);
+  border: 1px solid var(--color-border); border-radius: 4px; padding: 1px 5px;
+  background: var(--color-surface); color: var(--color-text-faint);
+}
+.iconbtn {
+  display: grid; place-items: center; width: 34px; height: 34px;
+  border: 1px solid transparent; border-radius: var(--radius-control);
+  background: transparent; color: var(--color-text-muted); cursor: pointer;
+}
+.iconbtn:hover { background: var(--color-surface-2); }
+.avatar {
+  width: 30px; height: 30px; border-radius: 50%;
+  display: grid; place-items: center;
+  background: var(--color-surface-3); color: var(--color-text);
+  font-size: var(--text-xs); font-weight: 600;
+}
+
+/* ---- 按钮 / chips / 标签 ---- */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2);
+  height: 36px; padding: 0 var(--space-4);
+  border: 1px solid transparent; border-radius: var(--radius-control);
+  background: var(--color-surface); color: var(--color-text);
+  font-family: var(--font-body); font-size: var(--text-sm); font-weight: 500;
+  cursor: pointer; white-space: nowrap;
+}
+.btn--primary { background: var(--color-ink); border-color: var(--color-ink); color: var(--color-paper); }
+.btn--primary:hover { opacity: .9; }
+.btn--ghost { background: transparent; border-color: var(--color-border-strong); }
+.btn--ghost:hover { background: var(--color-surface-2); }
+.btn--quiet { background: transparent; }
+.btn--quiet:hover { background: var(--color-surface-2); }
+.btn--danger { background: transparent; border-color: var(--color-warn-border); color: var(--color-danger); }
+.btn--sm { height: 28px; padding: 0 var(--space-3); font-size: var(--text-xs); }
+
+.chip {
+  display: inline-flex; align-items: center; gap: var(--space-1);
+  height: 30px; padding: 0 var(--space-3);
+  border: 1px solid var(--color-border); border-radius: var(--radius-pill);
+  background: var(--color-surface); color: var(--color-text-muted);
+  font-family: var(--font-body); font-size: var(--text-sm); cursor: pointer; white-space: nowrap;
+}
+.chip:hover { border-color: var(--color-border-strong); color: var(--color-text); }
+.chip--active { background: var(--color-ink); border-color: var(--color-ink); color: var(--color-surface); }
+.chip__count { font-family: var(--font-mono); font-size: var(--text-xs); opacity: .75; }
+.chip--ghost { border-style: dashed; background: transparent; }
+.tag {
+  display: inline-flex; align-items: center; height: 20px; padding: 0 7px;
+  border-radius: var(--radius-pill); background: var(--color-surface-3);
+  color: var(--color-text-muted); font-size: var(--text-xs); white-space: nowrap;
+}
+.tag--ink { background: var(--color-ink); color: var(--color-paper); }
+
+/* ==========================================================================
+   ① 速记流
+   ========================================================================== */
+.page { flex: 0 0 auto; min-height: 0; display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-5) var(--space-6) 0; }
+/* 只有「页面本体就是列表」的两屏（①④）让 page 吃掉剩余高度 */
+.page--grow { flex: 1 1 auto; }
+.page__head { display: flex; align-items: flex-end; gap: var(--space-3); }
+.page__title { margin: 0; font-family: var(--font-display); font-size: var(--text-h1); font-weight: 600; letter-spacing: var(--tracking-display); line-height: var(--leading-tight); }
+.page__meta { margin: 0 0 3px; font-family: var(--font-mono); font-size: var(--text-xs); color: var(--color-text-faint); }
+.page__actions { margin-left: auto; display: flex; align-items: center; gap: var(--space-2); }
+.kbd-hint { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--color-text-faint); }
+
+.chiprow { display: flex; align-items: center; gap: var(--space-2); }
+.chiprow__right { margin-left: auto; display: flex; gap: var(--space-2); }
+
+.stream {
+  flex: 0 0 auto; overflow: hidden;
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-3) var(--space-4); align-content: start;
+  padding-bottom: var(--space-4);
+}
+.card {
+  display: block; width: 100%;
+  padding: var(--space-3) var(--space-4) var(--space-3);
+  text-align: left; cursor: pointer;
+  border: 1px solid var(--color-border); border-radius: var(--radius-card);
+  background: var(--color-surface); color: var(--color-text);
+  font-family: var(--font-body);
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+.card:hover { border-color: var(--color-border-strong); box-shadow: 0 6px 18px var(--color-shadow); }
+.card--c-moss { background: var(--color-moss-soft); border-color: color-mix(in srgb, var(--color-moss) 18%, var(--color-border)); }
+.card--c-ochre { background: var(--color-ochre-soft); border-color: color-mix(in srgb, var(--color-ochre) 18%, var(--color-border)); }
+.card--c-grey { background: var(--color-surface-3); }
+.card--pinned { border-color: var(--color-ink); box-shadow: 0 0 0 1px var(--color-ink) inset; }
+.card__top { display: flex; align-items: center; gap: var(--space-1); margin-bottom: 5px; height: 14px; }
+.card__pin { display: inline-flex; align-items: center; color: var(--color-ink); }
+.card__notitle { font-family: var(--font-mono); font-size: 10px; color: var(--color-text-faint); letter-spacing: var(--tracking-mono); }
+.card__title {
+  display: block; font-family: var(--font-display); font-size: var(--text-sm); font-weight: 600;
+  letter-spacing: var(--tracking-tight); line-height: 1.4;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.card__excerpt {
+  display: block; margin-top: 3px; font-size: var(--text-sm); color: var(--color-text-muted);
+  line-height: 1.5; overflow: hidden;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+}
+.card__check { display: block; margin-top: 8px; font-size: var(--text-xs); color: var(--color-text-muted); line-height: 1.7; }
+.card__check s { color: var(--color-text-faint); }
+.card__foot { display: flex; align-items: center; gap: var(--space-1); margin-top: 10px; flex-wrap: wrap; }
+.card__time { margin-left: auto; font-family: var(--font-mono); font-size: var(--text-xs); color: var(--color-text-faint); }
+.more { display: flex; justify-content: center; padding: var(--space-1) 0 var(--space-4); }
+
+/* ==========================================================================
+   ②③ 文档面板
+   ========================================================================== */
+.shell { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: var(--space-4); padding: 0 var(--space-6) var(--space-4); }
+.shell .stream { padding-bottom: 0; }
+.shell--dim .stream { opacity: .38; filter: saturate(.6); }
+
+.panel {
+  display: flex; flex-direction: column; min-height: 0;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border); border-radius: var(--radius-card);
+  box-shadow: 0 10px 30px var(--color-shadow);
+}
+.panel__head { display: flex; align-items: flex-start; gap: var(--space-2); padding: var(--space-3) var(--space-4) var(--space-2); border-bottom: 1px solid var(--color-border); }
+.panel__headtxt { min-width: 0; flex: 1; }
+.panel__title { margin: 0; font-family: var(--font-display); font-size: var(--text-h2); font-weight: 600; letter-spacing: var(--tracking-display); line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.panel__meta { margin: 3px 0 0; font-family: var(--font-mono); font-size: var(--text-xs); color: var(--color-text-faint); letter-spacing: var(--tracking-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.panel__headacts { display: flex; align-items: center; gap: var(--space-1); }
+.panel__body { flex: 1; min-height: 0; overflow: hidden; padding: var(--space-4); }
+.panel__foot { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-4); border-top: 1px solid var(--color-border); background: var(--color-surface-2); border-radius: 0 0 var(--radius-card) var(--radius-card); }
+.panel__foot .meta { margin-right: auto; }
+
+.doc { font-size: var(--text-body); line-height: var(--leading-body); max-width: 72ch; }
+.doc p { margin: 0 0 10px; }
+.doc h2 { margin: 16px 0 6px; font-family: var(--font-display); font-size: var(--text-h3); font-weight: 600; letter-spacing: var(--tracking-tight); }
+.doc ul.task-list { margin: 0 0 10px; padding: 0; list-style: none; }
+.doc .task { display: flex; align-items: flex-start; gap: var(--space-2); font-size: var(--text-sm); line-height: 1.6; margin-bottom: 4px; }
+.doc .task input { margin: 3px 0 0; width: 14px; height: 14px; accent-color: var(--color-ink); flex: none; }
+.doc .task--done .task__text { color: var(--color-text-faint); text-decoration: line-through; }
+.doc pre {
+  margin: 0 0 10px; padding: var(--space-3);
+  background: var(--color-surface-3); border: 1px solid var(--color-border);
+  border-radius: var(--radius-code); overflow: hidden;
+  font-family: var(--font-mono); font-size: var(--text-xs); line-height: 1.6; color: var(--color-text-muted);
+}
+.doc code { font-family: var(--font-mono); font-size: .92em; }
+.tagrow { display: flex; gap: var(--space-1); margin-top: var(--space-3); padding-top: var(--space-3); border-top: 1px dashed var(--color-border); }
+.doc-fade { position: absolute; left: 0; right: 0; bottom: 44px; height: 28px; background: linear-gradient(to bottom, transparent, var(--color-surface)); pointer-events: none; }
+
+/* 编辑态 */
+.edit { display: flex; flex-direction: column; gap: var(--space-2); height: 100%; }
+.field { display: flex; flex-direction: column; gap: 4px; }
+.field__label { font-family: var(--font-mono); font-size: 10px; color: var(--color-text-faint); letter-spacing: var(--tracking-mono); }
+.input-title, .input-body, .input-modal {
+  width: 100%; border: 1px solid var(--color-border-strong); border-radius: var(--radius-control);
+  background: var(--color-surface); color: var(--color-text);
+  font-family: var(--font-body); font-size: var(--text-sm); padding: var(--space-2) var(--space-3);
+  outline: none; resize: none;
+}
+.input-title:focus, .input-body:focus, .input-modal:focus { border-color: var(--color-focus); box-shadow: 0 0 0 3px var(--color-surface-3); }
+.input-title { font-family: var(--font-display); font-size: var(--text-h3); font-weight: 600; letter-spacing: var(--tracking-tight); }
+.input-body {
+  flex: 1; min-height: 0;
+  font-family: var(--font-mono); font-size: var(--text-xs); line-height: 1.7;
+  letter-spacing: var(--tracking-mono);
+}
+.status { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--color-text-muted); }
+.status--warn { color: var(--color-warn); }
+
+/* ==========================================================================
+   ④ 快速捕捉浮层
+   ========================================================================== */
+.overlay { position: absolute; inset: 0; background: var(--color-overlay); border-radius: var(--radius-card); display: grid; place-items: start center; padding-top: 180px; }
+.modal {
+  width: 560px; background: var(--color-surface);
+  border: 1px solid var(--color-border-strong); border-radius: var(--radius-card);
+  box-shadow: 0 24px 60px rgba(20, 22, 26, .28);
+  padding: var(--space-4) var(--space-5) var(--space-3);
+}
+.modal__head { display: flex; align-items: center; gap: var(--space-2); margin-bottom: var(--space-3); }
+.modal__title { margin: 0; font-family: var(--font-display); font-size: var(--text-h3); font-weight: 600; letter-spacing: var(--tracking-tight); }
+.modal__hint { margin-left: auto; font-family: var(--font-mono); font-size: var(--text-xs); color: var(--color-text-faint); }
+.input-modal { min-height: 104px; font-size: var(--text-sm); line-height: 1.6; }
+.modal__tags { display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-3); flex-wrap: wrap; }
+.modal__foot { display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-4); }
+.modal__foot .kbd-hint { margin-right: auto; }
+
+/* ==========================================================================
+   ⑤ 回收站
+   ========================================================================== */
+.trash { flex: 1; min-height: 0; padding: 0 var(--space-6) var(--space-4); display: flex; flex-direction: column; gap: var(--space-3); }
+.banner {
+  display: flex; align-items: center; gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  background: var(--color-warn-bg); border: 1px solid var(--color-warn-border);
+  border-radius: var(--radius-control);
+  font-size: var(--text-xs); color: var(--color-ochre-strong);
+}
+.rows { background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-card); overflow: hidden; }
+.row { display: grid; grid-template-columns: minmax(0,1fr) 190px 200px; align-items: center; gap: var(--space-3); height: 56px; padding: 0 var(--space-4); border-bottom: 1px solid var(--color-border); }
+.row:last-child { border-bottom: 0; }
+.row--head { height: 38px; background: var(--color-surface-2); font-family: var(--font-mono); font-size: 10px; color: var(--color-text-faint); letter-spacing: var(--tracking-mono); }
+.row__title { display: flex; align-items: center; gap: var(--space-2); min-width: 0; font-size: var(--text-sm); font-weight: 500; }
+.row__title span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row__time { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--color-text-faint); }
+.row__acts { display: flex; align-items: center; gap: var(--space-2); justify-content: flex-end; }
+
+/* ==========================================================================
+   ⑥ 移动端 390 × 844
+   ========================================================================== */
+.phones { display: flex; gap: var(--space-8); }
+.phone {
+  position: relative; width: 390px; height: 844px; overflow: hidden;
+  background: var(--color-bg); border: 1px solid var(--color-border-strong);
+  border-radius: 32px; box-shadow: 0 18px 48px var(--color-shadow);
+  display: flex; flex-direction: column;
+}
+.phone__status { display: flex; align-items: center; justify-content: space-between; height: 28px; padding: 0 var(--space-5); font-family: var(--font-mono); font-size: 10px; color: var(--color-text-muted); }
+.phone__head { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-4); border-bottom: 1px solid var(--color-border); background: var(--color-surface); }
+.phone__title { margin: 0; font-family: var(--font-display); font-size: var(--text-h3); font-weight: 600; letter-spacing: var(--tracking-display); }
+.phone__body { flex: 1; min-height: 0; overflow: hidden; padding: var(--space-3) var(--space-4); display: flex; flex-direction: column; gap: var(--space-2); }
+/* 手机列表是"滚动区"，子项不许被 flex 压扁（否则 chips / 卡片会被裁掉半行） */
+.phone__body > * { flex: 0 0 auto; }
+.phone .card { margin-bottom: var(--space-2); padding: var(--space-3); }
+.tabbar { display: grid; grid-template-columns: repeat(4, 1fr); height: var(--tabbar-h); border-top: 1px solid var(--color-border); background: var(--color-surface); }
+.tabbar div { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; font-size: 10px; color: var(--color-text-faint); }
+.tabbar div.on { color: var(--color-text); font-weight: 600; }
+.phone__dochead { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--color-border); background: var(--color-surface); }
+.phone__doc { flex: 1; min-height: 0; overflow: hidden; padding: var(--space-4); background: var(--color-surface); }
+.phone__docacts { display: flex; gap: var(--space-2); padding: var(--space-3) var(--space-4); border-top: 1px solid var(--color-border); background: var(--color-surface); }
+.phone__docacts .btn { flex: 1; }
+.fab {
+  position: absolute; right: var(--space-4); bottom: calc(var(--tabbar-h) + var(--space-4));
+  width: 52px; height: 52px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--color-ink); color: var(--color-paper); box-shadow: 0 10px 24px var(--color-shadow);
+}
+
+/* 小提示：演示用 toast */
+.toast {
+  position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%);
+  padding: 10px 16px; border-radius: var(--radius-control);
+  background: var(--color-ink); color: var(--color-paper);
+  font-size: var(--text-sm); box-shadow: 0 10px 24px var(--color-shadow);
+  opacity: 0; transition: opacity 160ms ease;
+}
+.toast.on { opacity: 1; }
+</style>
+</head>
+<body>
+
+<!-- 内联图标（不引任何外部资源） -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <g id="ic" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"></g>
+  </defs>
+  <symbol id="i-home" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5V21H3z"/><path d="M9 21v-6h6v6"/></symbol>
+  <symbol id="i-doc" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h6l2 2h10v11H3z"/></symbol>
+  <symbol id="i-users" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6z"/><path d="M3 20c0-3 3-5 6-5s6 2 6 5"/><path d="M17 5.6a3 3 0 0 1 0 5.8"/><path d="M18 20c0-2-1-3.6-2.4-4.5"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 14h10l1-14"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="11" cy="11" r="6"/><path d="M16.5 16.5 21 21"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6l-1 6 4 4H6l4-4-1-6z"/><path d="M12 13v8"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24" fill="currentColor"><circle cx="6" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="18" cy="12" r="1.6"/></symbol>
+  <symbol id="i-restore" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12H8"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 13a8.5 8.5 0 0 1-10-10 8.5 8.5 0 1 0 10 10z"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4l10-10-4-4L4 16v4z"/><path d="M13 5l4 4"/></symbol>
+</svg>
+
+<div class="topbar-mock">
+  <span class="topbar-mock__brand">知远空间 <em>· 备忘录重构界面稿</em></span>
+  <div class="tabs" role="tablist">
+    <button class="tab" role="tab" aria-selected="true" data-go="s1">① 速记流 1440</button>
+    <button class="tab" role="tab" aria-selected="false" data-go="s2">② 文档 · 阅读态</button>
+    <button class="tab" role="tab" aria-selected="false" data-go="s3">③ 文档 · 编辑态</button>
+    <button class="tab" role="tab" aria-selected="false" data-go="s4">④ 快速捕捉</button>
+    <button class="tab" role="tab" aria-selected="false" data-go="s5">⑤ 回收站</button>
+    <button class="tab" role="tab" aria-selected="false" data-go="s6">⑥ 移动端 390</button>
+  </div>
+  <span class="topbar-mock__hint">按 1–6 切屏 · 点卡片开面板 · Esc 返回</span>
+</div>
+
+<main id="stage">
+
+<!-- ============================ ① 速记流 ============================ -->
+<section class="screen" id="s1">
+  <p class="screen__label">① 速记流 · 桌面 1440 <span>默认视图：无 ?note= 时不打开任何文档，只显示卡片流</span></p>
+  <div class="fit-wrap">
+    <div class="fit" data-fit="1440">
+      <div class="app">
+        <aside class="sidebar">
+          <div class="brand"><span class="brand__logo">知</span><span class="brand__name">知远空间</span></div>
+          <nav class="nav">
+            <div class="nav-item"><svg class="i"><use href="#i-home"/></svg>我的空间</div>
+            <div class="nav-item nav-item--active"><svg class="i"><use href="#i-doc"/></svg>备忘录<span class="nav-item__count">96</span></div>
+            <div class="nav-item"><svg class="i"><use href="#i-folder"/></svg>云空间</div>
+            <div class="nav-item"><svg class="i"><use href="#i-users"/></svg>共享空间</div>
+            <div class="nav-item"><svg class="i"><use href="#i-trash"/></svg>回收站<span class="nav-item__count">8</span></div>
+          </nav>
+          <div class="sidebar__foot">
+            <p class="meta">存储空间</p>
+            <p class="quota" style="margin:0">8.4 GB / 50 GB</p>
+            <div class="bar"><i></i></div>
+            <button class="btn btn--quiet btn--sm">管理 · 升级容量</button>
+          </div>
+        </aside>
+
+        <div class="main">
+          <header class="appbar">
+            <div class="crumbs"><b>备忘录</b></div>
+            <div class="appbar__spacer"></div>
+            <div class="searchbox"><svg class="i i--14"><use href="#i-search"/></svg>搜索笔记<kbd>⌘K</kbd></div>
+            <button class="iconbtn"><svg class="i"><use href="#i-moon"/></svg></button>
+            <div class="avatar">林</div>
+          </header>
+
+          <div class="page page--grow">
+            <div class="page__head">
+              <div>
+                <h1 class="page__title">备忘录</h1>
+                <p class="page__meta">96 篇 · 更新于 4 小时前 · 8 篇在回收站</p>
+              </div>
+              <div class="page__actions">
+                <span class="kbd-hint">⌘⇧N 快速记一条</span>
+                <button class="btn btn--primary" data-go="s4"><svg class="i i--16"><use href="#i-plus"/></svg>记一条</button>
+              </div>
+            </div>
+
+            <div class="chiprow">
+              <button class="chip chip--active">全部<span class="chip__count">96</span></button>
+              <button class="chip">置顶<span class="chip__count">1</span></button>
+              <button class="chip">工作<span class="chip__count">44</span></button>
+              <button class="chip">读书<span class="chip__count">28</span></button>
+              <button class="chip">生活<span class="chip__count">24</span></button>
+              <div class="chiprow__right">
+                <button class="chip chip--ghost" data-go="s5"><svg class="i i--14"><use href="#i-trash"/></svg>回收站 8</button>
+              </div>
+            </div>
+
+            <div class="stream">
+              <button class="card card--pinned card--c-ochre" data-go="s2">
+                <span class="card__top"><span class="card__pin"><svg class="i i--14"><use href="#i-pin"/></svg></span><span class="card__notitle">置顶</span></span>
+                <span class="card__title">周会纪要 · 10月16日</span>
+                <span class="card__excerpt">本周把重点收在深色模式的令牌收敛上。设计稿已经定稿，剩下的工作是让每个容器都只引用语义别名…</span>
+                <span class="card__check">☑ 收敛深色模式语义令牌<br>☐ 补齐抽屉元信息对比度<br>☐ 周三整页走查</span>
+                <span class="card__foot"><span class="tag">会议</span><span class="tag">工作</span><span class="card__time">2 天前</span></span>
+              </button>
+
+              <button class="card card--c-grey">
+                <span class="card__top"></span>
+                <span class="card__title">深色模式设计要点</span>
+                <span class="card__excerpt">抽屉里的元信息对比度偏低，需要把石墨色单独抽出来。评审时陈舒提出，正文色与元信息色至少差两档。</span>
+                <span class="card__foot"><span class="tag">设计</span><span class="tag">工作</span><span class="card__time">4 小时前</span></span>
+              </button>
+
+              <button class="card card--c-moss">
+                <span class="card__top"></span>
+                <span class="card__title">读书笔记 ·《置身事内》</span>
+                <span class="card__excerpt">把结论先写在最上面，细节放后面，回看的时候不用重新读一遍。</span>
+                <span class="card__foot"><span class="tag">读书</span><span class="tag">生活</span><span class="card__time">1 天前</span></span>
+              </button>
+
+              <button class="card">
+                <span class="card__top"></span>
+                <span class="card__title">移动端底部 Tab 取舍</span>
+                <span class="card__excerpt">这里的取舍基于两条约束：一是断网也要能演示，二是不引入额外的进程。</span>
+                <span class="card__foot"><span class="tag">工作</span><span class="tag">设计</span><span class="card__time">3 天前</span></span>
+              </button>
+
+              <button class="card card--c-grey">
+                <span class="card__top"></span>
+                <span class="card__title">周末采购清单</span>
+                <span class="card__check">☑ 咖啡豆（中深烘）<br>☐ 洗手液<br>☐ 客厅灯泡 ×2</span>
+                <span class="card__foot"><span class="tag">生活</span><span class="card__time">5 天前</span></span>
+              </button>
+
+              <button class="card" data-go="s2">
+                <span class="card__top"><span class="card__notitle">无标题</span></span>
+                <span class="card__title">下周三之前把抽屉对比度补齐，石墨色入令牌表</span>
+                <span class="card__foot"><span class="tag">灵感</span><span class="card__time">刚刚</span></span>
+              </button>
+
+              <button class="card">
+                <span class="card__top"></span>
+                <span class="card__title">组件库命名规范</span>
+                <span class="card__excerpt">记录一下当时的判断依据，过两周再来看是否还成立。</span>
+                <span class="card__foot"><span class="tag">工作</span><span class="card__time">7 天前</span></span>
+              </button>
+
+              <button class="card card--c-moss">
+                <span class="card__top"></span>
+                <span class="card__title">菜谱 · 手冲参数</span>
+                <span class="card__excerpt">数值口径以页面上的真实查询为准，截图不作为依据。</span>
+                <span class="card__foot"><span class="tag">生活</span><span class="tag">灵感</span><span class="card__time">12 天前</span></span>
+              </button>
+
+              <button class="card card--c-ochre">
+                <span class="card__top"></span>
+                <span class="card__title">回收站保留期说明</span>
+                <span class="card__excerpt">需要同步给陈舒的部分单独标出来，避免会上再解释一遍。</span>
+                <span class="card__foot"><span class="tag">会议</span><span class="tag">工作</span><span class="card__time">21 天前</span></span>
+              </button>
+
+              <button class="card">
+                <span class="card__top"></span>
+                <span class="card__title">空态文案清单</span>
+                <span class="card__excerpt">暂时没有结论，先留着问题，等下一次评审再定。</span>
+                <span class="card__foot"><span class="tag">工作</span><span class="card__time">34 天前</span></span>
+              </button>
+
+              <button class="card">
+                <span class="card__top"></span>
+                <span class="card__title">跑步记录 · 十月</span>
+                <span class="card__excerpt">把结论先写在最上面，细节放后面，回看的时候不用重新读一遍。</span>
+                <span class="card__foot"><span class="tag">生活</span><span class="card__time">46 天前</span></span>
+              </button>
+
+              <button class="card">
+                <span class="card__top"></span>
+                <span class="card__title">读书笔记 ·《设计中的设计》</span>
+                <span class="card__excerpt">暂时没有结论，先留着问题，等下一次评审再定。</span>
+                <span class="card__foot"><span class="tag">读书</span><span class="card__time">62 天前</span></span>
+              </button>
+            </div>
+
+            <div class="more"><button class="btn btn--ghost btn--sm">加载更多（还有 66 篇）</button></div>
+          </div>
+        </div>
+      </div>
+      <div class="anno">卡片流 <b>3 列</b> · gap 16/12 · 卡片最小宽 240 · 内容区 1160<br>卡片圆角 12 · 内边距 16 · 卡片间 12 · 置顶描边 1px ink<br>卡片色只用令牌派生（paper / surface-3 / moss-soft / ochre-soft），不新增 HEX</div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================ ② 阅读态 ============================ -->
+<section class="screen" id="s2" hidden>
+  <p class="screen__label">② 文档面板 · 阅读态 <span>与卡片流同屏；桌面 ≥1200 右侧滑出，≤1024 变整页</span></p>
+  <div class="fit-wrap">
+    <div class="fit" data-fit="1440">
+      <div class="app">
+        <aside class="sidebar">
+          <div class="brand"><span class="brand__logo">知</span><span class="brand__name">知远空间</span></div>
+          <nav class="nav">
+            <div class="nav-item"><svg class="i"><use href="#i-home"/></svg>我的空间</div>
+            <div class="nav-item nav-item--active"><svg class="i"><use href="#i-doc"/></svg>备忘录<span class="nav-item__count">96</span></div>
+            <div class="nav-item"><svg class="i"><use href="#i-folder"/></svg>云空间</div>
+            <div class="nav-item"><svg class="i"><use href="#i-users"/></svg>共享空间</div>
+            <div class="nav-item"><svg class="i"><use href="#i-trash"/></svg>回收站<span class="nav-item__count">8</span></div>
+          </nav>
+          <div class="sidebar__foot">
+            <p class="meta">存储空间</p>
+            <p class="quota" style="margin:0">8.4 GB / 50 GB</p>
+            <div class="bar"><i></i></div>
+            <button class="btn btn--quiet btn--sm">管理 · 升级容量</button>
+          </div>
+        </aside>
+
+        <div class="main">
+          <header class="appbar">
+            <div class="crumbs"><b>备忘录</b></div>
+            <div class="appbar__spacer"></div>
+            <div class="searchbox"><svg class="i i--14"><use href="#i-search"/></svg>搜索笔记<kbd>⌘K</kbd></div>
+            <button class="iconbtn"><svg class="i"><use href="#i-moon"/></svg></button>
+            <div class="avatar">林</div>
+          </header>
+
+          <div class="page">
+            <div class="page__head">
+              <div>
+                <h1 class="page__title">备忘录</h1>
+                <p class="page__meta">96 篇 · 更新于 4 小时前 · 8 篇在回收站</p>
+              </div>
+              <div class="page__actions">
+                <button class="btn btn--ghost" data-go="s4"><svg class="i i--16"><use href="#i-plus"/></svg>记一条</button>
+              </div>
+            </div>
+            <div class="chiprow">
+              <button class="chip chip--active">全部<span class="chip__count">96</span></button>
+              <button class="chip">置顶<span class="chip__count">1</span></button>
+              <button class="chip">工作<span class="chip__count">44</span></button>
+              <button class="chip">读书<span class="chip__count">28</span></button>
+              <button class="chip">生活<span class="chip__count">24</span></button>
+              <div class="chiprow__right"><button class="chip chip--ghost" data-go="s5"><svg class="i i--14"><use href="#i-trash"/></svg>回收站 8</button></div>
+            </div>
+          </div>
+
+          <div class="shell shell--dim">
+            <div class="stream">
+              <button class="card card--pinned card--c-ochre">
+                <span class="card__top"><span class="card__pin"><svg class="i i--14"><use href="#i-pin"/></svg></span><span class="card__notitle">置顶</span></span>
+                <span class="card__title">周会纪要 · 10月16日</span>
+                <span class="card__excerpt">本周把重点收在深色模式的令牌收敛上。设计稿已经定稿…</span>
+                <span class="card__foot"><span class="tag">会议</span><span class="tag">工作</span><span class="card__time">2 天前</span></span>
+              </button>
+              <button class="card card--c-grey"><span class="card__top"></span><span class="card__title">深色模式设计要点</span><span class="card__excerpt">抽屉里的元信息对比度偏低…</span><span class="card__foot"><span class="tag">设计</span><span class="card__time">4 小时前</span></span></button>
+              <button class="card card--c-moss"><span class="card__top"></span><span class="card__title">读书笔记 ·《置身事内》</span><span class="card__excerpt">把结论先写在最上面…</span><span class="card__foot"><span class="tag">读书</span><span class="card__time">1 天前</span></span></button>
+              <button class="card"><span class="card__top"></span><span class="card__title">移动端底部 Tab 取舍</span><span class="card__excerpt">这里的取舍基于两条约束…</span><span class="card__foot"><span class="tag">工作</span><span class="card__time">3 天前</span></span></button>
+              <button class="card card--c-grey"><span class="card__top"></span><span class="card__title">周末采购清单</span><span class="card__check">☑ 咖啡豆<br>☐ 洗手液<br>☐ 客厅灯泡 ×2</span><span class="card__foot"><span class="tag">生活</span><span class="card__time">5 天前</span></span></button>
+              <button class="card"><span class="card__top"><span class="card__notitle">无标题</span></span><span class="card__title">下周三之前把抽屉对比度补齐</span><span class="card__foot"><span class="tag">灵感</span><span class="card__time">刚刚</span></span></button>
+              <button class="card"><span class="card__top"></span><span class="card__title">组件库命名规范</span><span class="card__excerpt">记录一下当时的判断依据…</span><span class="card__foot"><span class="tag">工作</span><span class="card__time">7 天前</span></span></button>
+              <button class="card card--c-moss"><span class="card__top"></span><span class="card__title">菜谱 · 手冲参数</span><span class="card__excerpt">数值口径以页面上的真实查询为准…</span><span class="card__foot"><span class="tag">生活</span><span class="card__time">12 天前</span></span></button>
+            </div>
+
+            <div class="panel">
+              <div class="panel__head">
+                <div class="panel__headtxt">
+                  <h2 class="panel__title">周会纪要 · 10月16日</h2>
+                  <p class="panel__meta">2026-10-16 19:20 · 更新于 2 天前 · 306 字</p>
+                </div>
+                <div class="panel__headacts">
+                  <button class="btn btn--ghost btn--sm" data-go="s3"><svg class="i i--14"><use href="#i-edit"/></svg>编辑</button>
+                  <button class="iconbtn" style="width:28px;height:28px"><svg class="i i--16"><use href="#i-more"/></svg></button>
+                  <button class="iconbtn" style="width:28px;height:28px" data-go="s1" aria-label="关闭"><svg class="i i--16"><use href="#i-x"/></svg></button>
+                </div>
+              </div>
+              <div class="panel__body" style="position:relative">
+                <article class="doc">
+                  <p>本周把重点收在深色模式的令牌收敛上。设计稿已经定稿，剩下的工作是让每个容器都只引用语义别名，不再出现零散的十六进制色值。评审时陈舒指出，抽屉里的元信息对比度偏低，需要把石墨色单独抽出来。</p>
+                  <p>另外确认了下周节奏：周一交出组件库的第一批切图，周三做一次整页走查，周五之前把首页改版的交互说明补齐。录屏演示放在周三下午，时长控制在三分钟以内，重点讲清楚共享空间的权限边界。</p>
+                  <h2>待办</h2>
+                  <ul class="task-list">
+                    <li class="task task--done"><input type="checkbox" checked><span class="task__text">收敛深色模式下的语义令牌，删除散落的色值</span></li>
+                    <li class="task"><input type="checkbox"><span class="task__text">补齐抽屉里元信息的对比度，石墨色单独入令牌表</span></li>
+                    <li class="task"><input type="checkbox"><span class="task__text">周三整页走查，录制三分钟演示</span></li>
+                  </ul>
+                  <p>关于配额，运营侧提醒回收站里的文件仍然占用空间，需要在回收站视图里明确写出来，避免用户误以为删除就释放了容量。</p>
+                  <pre><code>/* 深色模式 token */
+--surface: #14161A;
+--text: #F5F6F8;</code></pre>
+                </article>
+                <div class="doc-fade"></div>
+              </div>
+              <div class="panel__foot">
+                <span class="meta">已同步 · #工作 #会议</span>
+                <button class="btn btn--quiet btn--sm">置顶</button>
+                <button class="btn btn--quiet btn--sm">改色</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="anno">文档面板 <b>380px</b> · 正文 15px / 1.55 · 行宽 ≤ 72ch · 面板内边距 16<br>正文首行 <b># 周会纪要</b> 与标题重复 → 阅读态折叠首行 H1，避免双标题<br>checkbox 在阅读态可点 → 立即 PUT（不再走 DOM 反解）</div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================ ③ 编辑态 ============================ -->
+<section class="screen" id="s3" hidden>
+  <p class="screen__label">③ 文档面板 · 编辑态 <span>同位置换成等宽 textarea：零依赖、无损（表格 / 有序列表不再退化）</span></p>
+  <div class="fit-wrap">
+    <div class="fit" data-fit="1440">
+      <div class="app">
+        <aside class="sidebar">
+          <div class="brand"><span class="brand__logo">知</span><span class="brand__name">知远空间</span></div>
+          <nav class="nav">
+            <div class="nav-item"><svg class="i"><use href="#i-home"/></svg>我的空间</div>
+            <div class="nav-item nav-item--active"><svg class="i"><use href="#i-doc"/></svg>备忘录<span class="nav-item__count">96</span></div>
+            <div class="nav-item"><svg class="i"><use href="#i-folder"/></svg>云空间</div>
+            <div class="nav-item"><svg class="i"><use href="#i-users"/></svg>共享空间</div>
+            <div class="nav-item"><svg class="i"><use href="#i-trash"/></svg>回收站<span class="nav-item__count">8</span></div>
+          </nav>
+          <div class="sidebar__foot">
+            <p class="meta">存储空间</p>
+            <p class="quota" style="margin:0">8.4 GB / 50 GB</p>
+            <div class="bar"><i></i></div>
+            <button class="btn btn--quiet btn--sm">管理 · 升级容量</button>
+          </div>
+        </aside>
+
+        <div class="main">
+          <header class="appbar">
+            <div class="crumbs"><b>备忘录</b></div>
+            <div class="appbar__spacer"></div>
+            <div class="searchbox"><svg class="i i--14"><use href="#i-search"/></svg>搜索笔记<kbd>⌘K</kbd></div>
+            <button class="iconbtn"><svg class="i"><use href="#i-moon"/></svg></button>
+            <div class="avatar">林</div>
+          </header>
+
+          <div class="page">
+            <div class="page__head">
+              <div>
+                <h1 class="page__title">备忘录</h1>
+                <p class="page__meta">96 篇 · 更新于 4 小时前 · 8 篇在回收站</p>
+              </div>
+              <div class="page__actions">
+                <button class="btn btn--ghost" data-go="s4"><svg class="i i--16"><use href="#i-plus"/></svg>记一条</button>
+              </div>
+            </div>
+            <div class="chiprow">
+              <button class="chip chip--active">全部<span class="chip__count">96</span></button>
+              <button class="chip">置顶<span class="chip__count">1</span></button>
+              <button class="chip">工作<span class="chip__count">44</span></button>
+              <button class="chip">读书<span class="chip__count">28</span></button>
+              <button class="chip">生活<span class="chip__count">24</span></button>
+              <div class="chiprow__right"><button class="chip chip--ghost" data-go="s5"><svg class="i i--14"><use href="#i-trash"/></svg>回收站 8</button></div>
+            </div>
+          </div>
+
+          <div class="shell">
+            <div class="stream">
+              <button class="card card--pinned card--c-ochre">
+                <span class="card__top"><span class="card__pin"><svg class="i i--14"><use href="#i-pin"/></svg></span><span class="card__notitle">置顶 · 编辑中</span></span>
+                <span class="card__title">周会纪要 · 10月16日</span>
+                <span class="card__excerpt">本周把重点收在深色模式的令牌收敛上。设计稿已经定稿…</span>
+                <span class="card__foot"><span class="tag">会议</span><span class="tag">工作</span><span class="card__time">2 天前</span></span>
+              </button>
+              <button class="card card--c-grey"><span class="card__top"></span><span class="card__title">深色模式设计要点</span><span class="card__excerpt">抽屉里的元信息对比度偏低…</span><span class="card__foot"><span class="tag">设计</span><span class="card__time">4 小时前</span></span></button>
+              <button class="card card--c-moss"><span class="card__top"></span><span class="card__title">读书笔记 ·《置身事内》</span><span class="card__excerpt">把结论先写在最上面…</span><span class="card__foot"><span class="tag">读书</span><span class="card__time">1 天前</span></span></button>
+              <button class="card"><span class="card__top"></span><span class="card__title">移动端底部 Tab 取舍</span><span class="card__excerpt">这里的取舍基于两条约束…</span><span class="card__foot"><span class="tag">工作</span><span class="card__time">3 天前</span></span></button>
+              <button class="card card--c-grey"><span class="card__top"></span><span class="card__title">周末采购清单</span><span class="card__check">☑ 咖啡豆<br>☐ 洗手液<br>☐ 客厅灯泡 ×2</span><span class="card__foot"><span class="tag">生活</span><span class="card__time">5 天前</span></span></button>
+              <button class="card"><span class="card__top"><span class="card__notitle">无标题</span></span><span class="card__title">下周三之前把抽屉对比度补齐</span><span class="card__foot"><span class="tag">灵感</span><span class="card__time">刚刚</span></span></button>
+              <button class="card"><span class="card__top"></span><span class="card__title">组件库命名规范</span><span class="card__excerpt">记录一下当时的判断依据…</span><span class="card__foot"><span class="tag">工作</span><span class="card__time">7 天前</span></span></button>
+              <button class="card card--c-moss"><span class="card__top"></span><span class="card__title">菜谱 · 手冲参数</span><span class="card__excerpt">数值口径以页面上的真实查询为准…</span><span class="card__foot"><span class="tag">生活</span><span class="card__time">12 天前</span></span></button>
+            </div>
+
+            <div class="panel">
+              <div class="panel__head">
+                <div class="panel__headtxt">
+                  <h2 class="panel__title">编辑中</h2>
+                  <p class="panel__meta"># 周会纪要 · 10月16日 · Markdown 源码 · 306 字</p>
+                </div>
+                <div class="panel__headacts">
+                  <button class="iconbtn" style="width:28px;height:28px"><svg class="i i--16"><use href="#i-more"/></svg></button>
+                  <button class="iconbtn" style="width:28px;height:28px" data-go="s2" aria-label="关闭"><svg class="i i--16"><use href="#i-x"/></svg></button>
+                </div>
+              </div>
+              <div class="panel__body">
+                <div class="edit">
+                  <div class="field">
+                    <span class="field__label">标题（可空）</span>
+                    <textarea class="input-title" rows="1" spellcheck="false">周会纪要 · 10月16日</textarea>
+                  </div>
+                  <div class="field" style="flex:1;min-height:0">
+                    <span class="field__label">正文 · Markdown 源码</span>
+                    <textarea class="input-body" spellcheck="false">本周把重点收在深色模式的令牌收敛上。设计稿已经定稿，剩下的工作是让每个容器都只引用语义别名，不再出现零散的十六进制色值。评审时陈舒指出，抽屉里的元信息对比度偏低，需要把石墨色单独抽出来。
+
+另外确认了下周节奏：周一交出组件库的第一批切图，周三做一次整页走查，周五之前把首页改版的交互说明补齐。录屏演示放在周三下午，时长控制在三分钟以内，重点讲清楚共享空间的权限边界。
+
+## 待办
+
+- [x] 收敛深色模式下的语义令牌，删除散落的色值
+- [ ] 补齐抽屉里元信息的对比度，石墨色单独入令牌表
+- [ ] 周三整页走查，录制三分钟演示
+
+| 事项 | 负责人 | 期限 |
+| --- | --- | --- |
+| 组件库切图 | 陈舒 | 周一 |
+| 整页走查 | 林知远 | 周三 |
+
+1. 收敛令牌
+2. 补齐对比度
+3. 走查并录屏
+
+关于配额，运营侧提醒回收站里的文件仍然占用空间，需要在回收站视图里明确写出来，避免用户误以为删除就释放了容量。
+
+```css
+/* 深色模式 token */
+--surface: #14161A;
+--text: #F5F6F8;
+```</textarea>
+                  </div>
+                </div>
+              </div>
+              <div class="panel__foot">
+                <span class="status status--warn">未保存…</span>
+                <button class="btn btn--quiet btn--sm" data-go="s2">取消</button>
+                <button class="btn btn--ghost btn--sm" data-toast="预览会先保存一次，随后显示渲染结果">预览</button>
+                <button class="btn btn--primary btn--sm" data-go="s2" data-toast="已保存 · 刚刚 · 412 字">保存</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="anno">编辑态 = 原生 <b>textarea</b>（零依赖）· 等宽 13px / 1.7 · 面板内不出现滚动条挤压<br>表格 / 有序列表是<b>本次新输入</b>的内容：旧实现保存后会退化，新实现 content_md 逐字符不变<br>⌘S 保存并停留 · Esc 保存并回阅读态</div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================ ④ 快速捕捉 ============================ -->
+<section class="screen" id="s4" hidden>
+  <p class="screen__label">④ 快速捕捉浮层 <span>任意页面 ⌘⇧N 唤起；无标题字段（P0-6）；⌘↵ 保存 · Esc 取消</span></p>
+  <div class="fit-wrap">
+    <div class="fit" data-fit="1440">
+      <div class="app">
+        <aside class="sidebar">
+          <div class="brand"><span class="brand__logo">知</span><span class="brand__name">知远空间</span></div>
+          <nav class="nav">
+            <div class="nav-item"><svg class="i"><use href="#i-home"/></svg>我的空间</div>
+            <div class="nav-item nav-item--active"><svg class="i"><use href="#i-doc"/></svg>备忘录<span class="nav-item__count">96</span></div>
+            <div class="nav-item"><svg class="i"><use href="#i-folder"/></svg>云空间</div>
+            <div class="nav-item"><svg class="i"><use href="#i-users"/></svg>共享空间</div>
+            <div class="nav-item"><svg class="i"><use href="#i-trash"/></svg>回收站<span class="nav-item__count">8</span></div>
+          </nav>
+          <div class="sidebar__foot">
+            <p class="meta">存储空间</p>
+            <p class="quota" style="margin:0">8.4 GB / 50 GB</p>
+            <div class="bar"><i></i></div>
+            <button class="btn btn--quiet btn--sm">管理 · 升级容量</button>
+          </div>
+        </aside>
+
+        <div class="main">
+          <header class="appbar">
+            <div class="crumbs"><b>备忘录</b></div>
+            <div class="appbar__spacer"></div>
+            <div class="searchbox"><svg class="i i--14"><use href="#i-search"/></svg>搜索笔记<kbd>⌘K</kbd></div>
+            <button class="iconbtn"><svg class="i"><use href="#i-moon"/></svg></button>
+            <div class="avatar">林</div>
+          </header>
+
+          <div class="page page--grow">
+            <div class="page__head">
+              <div>
+                <h1 class="page__title">备忘录</h1>
+                <p class="page__meta">96 篇 · 更新于 4 小时前 · 8 篇在回收站</p>
+              </div>
+            </div>
+            <div class="chiprow">
+              <button class="chip chip--active">全部<span class="chip__count">96</span></button>
+              <button class="chip">置顶<span class="chip__count">1</span></button>
+              <button class="chip">工作<span class="chip__count">44</span></button>
+              <button class="chip">读书<span class="chip__count">28</span></button>
+              <button class="chip">生活<span class="chip__count">24</span></button>
+            </div>
+            <div class="stream">
+              <button class="card card--pinned card--c-ochre"><span class="card__top"><span class="card__pin"><svg class="i i--14"><use href="#i-pin"/></svg></span></span><span class="card__title">周会纪要 · 10月16日</span><span class="card__excerpt">本周把重点收在深色模式的令牌收敛上…</span><span class="card__foot"><span class="tag">会议</span><span class="tag">工作</span><span class="card__time">2 天前</span></span></button>
+              <button class="card card--c-grey"><span class="card__top"></span><span class="card__title">深色模式设计要点</span><span class="card__excerpt">抽屉里的元信息对比度偏低…</span><span class="card__foot"><span class="tag">设计</span><span class="card__time">4 小时前</span></span></button>
+              <button class="card card--c-moss"><span class="card__top"></span><span class="card__title">读书笔记 ·《置身事内》</span><span class="card__excerpt">把结论先写在最上面…</span><span class="card__foot"><span class="tag">读书</span><span class="card__time">1 天前</span></span></button>
+              <button class="card"><span class="card__top"></span><span class="card__title">移动端底部 Tab 取舍</span><span class="card__excerpt">这里的取舍基于两条约束…</span><span class="card__foot"><span class="tag">工作</span><span class="card__time">3 天前</span></span></button>
+              <button class="card card--c-grey"><span class="card__top"></span><span class="card__title">周末采购清单</span><span class="card__check">☑ 咖啡豆<br>☐ 洗手液<br>☐ 客厅灯泡 ×2</span><span class="card__foot"><span class="tag">生活</span><span class="card__time">5 天前</span></span></button>
+              <button class="card"><span class="card__top"><span class="card__notitle">无标题</span></span><span class="card__title">下周三之前把抽屉对比度补齐</span><span class="card__foot"><span class="tag">灵感</span><span class="card__time">刚刚</span></span></button>
+              <button class="card"><span class="card__top"></span><span class="card__title">组件库命名规范</span><span class="card__excerpt">记录一下当时的判断依据…</span><span class="card__foot"><span class="tag">工作</span><span class="card__time">7 天前</span></span></button>
+              <button class="card card--c-moss"><span class="card__top"></span><span class="card__title">菜谱 · 手冲参数</span><span class="card__excerpt">数值口径以页面上的真实查询为准…</span><span class="card__foot"><span class="tag">生活</span><span class="card__time">12 天前</span></span></button>
+              <button class="card"><span class="card__top"></span><span class="card__title">空态文案清单</span><span class="card__excerpt">暂时没有结论，先留着问题…</span><span class="card__foot"><span class="tag">工作</span><span class="card__time">34 天前</span></span></button>
+            </div>
+          </div>
+
+          <div class="overlay">
+            <div class="modal">
+              <div class="modal__head">
+                <h2 class="modal__title">记一条</h2>
+                <span class="modal__hint">不写标题也可以</span>
+              </div>
+              <textarea class="input-modal" spellcheck="false" placeholder="想到什么就写什么…">下周三之前把抽屉对比度补齐，石墨色单独入令牌表。
+顺带确认：回收站里的文件仍占配额，视图要写明。</textarea>
+              <div class="modal__tags">
+                <span class="meta">标签</span>
+                <button class="chip chip--active chip--sm" style="height:26px">工作</button>
+                <button class="chip chip--sm" style="height:26px">会议</button>
+                <button class="chip chip--sm" style="height:26px">设计</button>
+                <button class="chip chip--sm" style="height:26px">灵感</button>
+                <button class="chip chip--ghost chip--sm" style="height:26px">＋ 新标签</button>
+              </div>
+              <div class="modal__foot">
+                <span class="kbd-hint">⌘↵ 保存 · Esc 取消</span>
+                <button class="btn btn--quiet btn--sm" data-go="s1">取消</button>
+                <button class="btn btn--primary btn--sm" data-go="s1" data-toast="已记下 · 查看">记下</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="anno">浮层 <b>560px</b> · 遮罩 rgba(20,22,26,.44) · 圆角 12 · 内边距 20<br><b>没有标题字段</b>：列表用正文首行派生 display_title（P0-6）<br>一次 POST 落库，不再有「新建后 3 次往返」</div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================ ⑤ 回收站 ============================ -->
+<section class="screen" id="s5" hidden>
+  <p class="screen__label">⑤ 回收站 <span>恢复 / 永久删除 / 清空；表内 8 条取自当前演示库真实数据</span></p>
+  <div class="fit-wrap">
+    <div class="fit" data-fit="1440">
+      <div class="app">
+        <aside class="sidebar">
+          <div class="brand"><span class="brand__logo">知</span><span class="brand__name">知远空间</span></div>
+          <nav class="nav">
+            <div class="nav-item"><svg class="i"><use href="#i-home"/></svg>我的空间</div>
+            <div class="nav-item"><svg class="i"><use href="#i-doc"/></svg>备忘录<span class="nav-item__count">96</span></div>
+            <div class="nav-item"><svg class="i"><use href="#i-folder"/></svg>云空间</div>
+            <div class="nav-item"><svg class="i"><use href="#i-users"/></svg>共享空间</div>
+            <div class="nav-item"><svg class="i"><use href="#i-trash"/></svg>回收站<span class="nav-item__count">8</span></div>
+          </nav>
+          <div class="sidebar__foot">
+            <p class="meta">存储空间</p>
+            <p class="quota" style="margin:0">8.4 GB / 50 GB</p>
+            <div class="bar"><i></i></div>
+            <button class="btn btn--quiet btn--sm">管理 · 升级容量</button>
+          </div>
+        </aside>
+
+        <div class="main">
+          <header class="appbar">
+            <div class="crumbs"><a style="color:inherit;text-decoration:none" data-go="s1">备忘录</a> / 回收站</div>
+            <div class="appbar__spacer"></div>
+            <div class="searchbox"><svg class="i i--14"><use href="#i-search"/></svg>搜索笔记<kbd>⌘K</kbd></div>
+            <button class="iconbtn"><svg class="i"><use href="#i-moon"/></svg></button>
+            <div class="avatar">林</div>
+          </header>
+
+          <div class="trash">
+            <div class="page__head">
+              <div>
+                <h1 class="page__title">回收站</h1>
+                <p class="page__meta">8 篇 · 删除后可在这里恢复</p>
+              </div>
+              <div class="page__actions">
+                <button class="btn btn--ghost btn--sm" data-go="s1"><svg class="i i--14"><use href="#i-back"/></svg>返回备忘录</button>
+                <button class="btn btn--danger" data-toast="清空后不可撤销，需二次确认">清空回收站</button>
+              </div>
+            </div>
+
+            <div class="banner">
+              <svg class="i i--14"><use href="#i-trash"/></svg>
+              删除的笔记会留在这里，可随时恢复；恢复后回到原来的标签与归属。
+            </div>
+
+            <div class="rows">
+              <div class="row row--head"><div>标题</div><div>删除时间</div><div style="text-align:right">操作</div></div>
+
+              <div class="row">
+                <div class="row__title"><svg class="i i--14"><use href="#i-doc"/></svg><span>周会纪要 · 10月16日</span><span class="tag">工作</span></div>
+                <div class="row__time">2026-10-18 09:00</div>
+                <div class="row__acts">
+                  <button class="btn btn--ghost btn--sm" data-toast="已恢复「周会纪要 · 10月16日」"><svg class="i i--14"><use href="#i-restore"/></svg>恢复</button>
+                  <button class="btn btn--quiet btn--sm" style="color:var(--color-danger)" data-toast="永久删除不可撤销">永久删除</button>
+                </div>
+              </div>
+
+              <div class="row">
+                <div class="row__title"><svg class="i i--14"><use href="#i-doc"/></svg><span>无标题笔记</span><span class="tag">无标题</span></div>
+                <div class="row__time">2026-10-18 09:00</div>
+                <div class="row__acts">
+                  <button class="btn btn--ghost btn--sm"><svg class="i i--14"><use href="#i-restore"/></svg>恢复</button>
+                  <button class="btn btn--quiet btn--sm" style="color:var(--color-danger)">永久删除</button>
+                </div>
+              </div>
+
+              <div class="row">
+                <div class="row__title"><svg class="i i--14"><use href="#i-doc"/></svg><span>生活</span><span class="tag">生活</span></div>
+                <div class="row__time">2026-10-18 09:00</div>
+                <div class="row__acts">
+                  <button class="btn btn--ghost btn--sm"><svg class="i i--14"><use href="#i-restore"/></svg>恢复</button>
+                  <button class="btn btn--quiet btn--sm" style="color:var(--color-danger)">永久删除</button>
+                </div>
+              </div>
+
+              <div class="row">
+                <div class="row__title"><svg class="i i--14"><use href="#i-doc"/></svg><span>无标题笔记</span><span class="tag">无标题</span></div>
+                <div class="row__time">2026-10-18 09:00</div>
+                <div class="row__acts">
+                  <button class="btn btn--ghost btn--sm"><svg class="i i--14"><use href="#i-restore"/></svg>恢复</button>
+                  <button class="btn btn--quiet btn--sm" style="color:var(--color-danger)">永久删除</button>
+                </div>
+              </div>
+
+              <div class="row">
+                <div class="row__title"><svg class="i i--14"><use href="#i-doc"/></svg><span>无标题笔记</span><span class="tag">无标题</span></div>
+                <div class="row__time">2026-10-18 09:00</div>
+                <div class="row__acts">
+                  <button class="btn btn--ghost btn--sm"><svg class="i i--14"><use href="#i-restore"/></svg>恢复</button>
+                  <button class="btn btn--quiet btn--sm" style="color:var(--color-danger)">永久删除</button>
+                </div>
+              </div>
+
+              <div class="row">
+                <div class="row__title"><svg class="i i--14"><use href="#i-doc"/></svg><span>无标题笔记</span><span class="tag">无标题</span></div>
+                <div class="row__time">2026-10-18 09:00</div>
+                <div class="row__acts">
+                  <button class="btn btn--ghost btn--sm"><svg class="i i--14"><use href="#i-restore"/></svg>恢复</button>
+                  <button class="btn btn--quiet btn--sm" style="color:var(--color-danger)">永久删除</button>
+                </div>
+              </div>
+
+              <div class="row">
+                <div class="row__title"><svg class="i i--14"><use href="#i-doc"/></svg><span>无标题笔记</span><span class="tag">无标题</span></div>
+                <div class="row__time">2026-10-18 09:00</div>
+                <div class="row__acts">
+                  <button class="btn btn--ghost btn--sm"><svg class="i i--14"><use href="#i-restore"/></svg>恢复</button>
+                  <button class="btn btn--quiet btn--sm" style="color:var(--color-danger)">永久删除</button>
+                </div>
+              </div>
+
+              <div class="row">
+                <div class="row__title"><svg class="i i--14"><use href="#i-doc"/></svg><span>无标题笔记</span><span class="tag">无标题</span></div>
+                <div class="row__time">2026-10-18 09:00</div>
+                <div class="row__acts">
+                  <button class="btn btn--ghost btn--sm"><svg class="i i--14"><use href="#i-restore"/></svg>恢复</button>
+                  <button class="btn btn--quiet btn--sm" style="color:var(--color-danger)">永久删除</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="anno">行高 56 · 表头 38 · 时间列 mono 11px · 操作列右对齐 200px<br><b>⚠ 演示库现状</b>：主角笔记 id=1 现在就在回收站里（data/app.db 实测）<br>实施时须先恢复它，否则「96 篇 / 44-28-24 / 主角正文」三个锚点都会缺</div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================ ⑥ 移动端 ============================ -->
+<section class="screen" id="s6" hidden>
+  <p class="screen__label">⑥ 移动端 390 <span>左：单列卡片流（底部 Tab）· 右：文档「整页」形态（复用 .notes-shell--detail 互斥）</span></p>
+  <div class="fit-wrap">
+    <div class="fit" data-fit="848">
+      <div class="phones">
+        <!-- 列表 -->
+        <div class="phone">
+          <div class="phone__status"><span>9:41</span><span>知远空间</span><span>100%</span></div>
+          <div class="phone__head">
+            <h2 class="phone__title">备忘录</h2>
+            <div style="margin-left:auto;display:flex;gap:12px;color:var(--color-text-muted)">
+              <svg class="i i--16"><use href="#i-search"/></svg>
+              <svg class="i i--16"><use href="#i-plus"/></svg>
+            </div>
+          </div>
+          <div class="phone__body">
+            <div class="chiprow" style="overflow:hidden">
+              <button class="chip chip--active" style="height:26px;font-size:12px">全部 96</button>
+              <button class="chip" style="height:26px;font-size:12px">置顶</button>
+              <button class="chip" style="height:26px;font-size:12px">工作</button>
+              <button class="chip" style="height:26px;font-size:12px">读书</button>
+            </div>
+            <button class="card card--pinned card--c-ochre" style="margin-top:4px">
+              <span class="card__top"><span class="card__pin"><svg class="i i--14"><use href="#i-pin"/></svg></span></span>
+              <span class="card__title">周会纪要 · 10月16日</span>
+              <span class="card__excerpt">本周把重点收在深色模式的令牌收敛上…</span>
+              <span class="card__foot"><span class="tag">会议</span><span class="tag">工作</span><span class="card__time">2 天前</span></span>
+            </button>
+            <button class="card card--c-grey">
+              <span class="card__top"></span>
+              <span class="card__title">深色模式设计要点</span>
+              <span class="card__excerpt">抽屉里的元信息对比度偏低…</span>
+              <span class="card__foot"><span class="tag">设计</span><span class="card__time">4 小时前</span></span>
+            </button>
+            <button class="card card--c-moss">
+              <span class="card__top"></span>
+              <span class="card__title">读书笔记 ·《置身事内》</span>
+              <span class="card__excerpt">把结论先写在最上面…</span>
+              <span class="card__foot"><span class="tag">读书</span><span class="card__time">1 天前</span></span>
+            </button>
+            <button class="card">
+              <span class="card__top"><span class="card__notitle">无标题</span></span>
+              <span class="card__title">下周三之前把抽屉对比度补齐</span>
+              <span class="card__foot"><span class="tag">灵感</span><span class="card__time">刚刚</span></span>
+            </button>
+            <div class="meta" style="text-align:center;padding:4px 0 12px">下拉加载更多 · 共 96 篇</div>
+          </div>
+          <div class="fab"><svg class="i i--16"><use href="#i-plus"/></svg></div>
+          <div class="tabbar">
+            <div><svg class="i i--16"><use href="#i-home"/></svg>空间</div>
+            <div class="on"><svg class="i i--16"><use href="#i-doc"/></svg>笔记</div>
+            <div><svg class="i i--16"><use href="#i-folder"/></svg>云盘</div>
+            <div><svg class="i i--16"><use href="#i-users"/></svg>共享</div>
+          </div>
+        </div>
+
+        <!-- 文档整页 -->
+        <div class="phone">
+          <div class="phone__status"><span>9:41</span><span>知远空间</span><span>100%</span></div>
+          <div class="phone__dochead">
+            <svg class="i i--16"><use href="#i-back"/></svg>
+            <span class="meta" style="margin-left:auto">2026-10-16 19:20 · 306 字</span>
+            <svg class="i i--16"><use href="#i-more"/></svg>
+          </div>
+          <div class="phone__doc">
+            <h2 style="margin:0 0 4px;font-family:var(--font-display);font-size:22px;font-weight:600;letter-spacing:-0.02em;line-height:1.3">周会纪要 · 10月16日</h2>
+            <p class="meta" style="margin:0 0 12px">更新于 2 天前 · #工作 #会议</p>
+            <article class="doc" style="font-size:14px">
+              <p>本周把重点收在深色模式的令牌收敛上。设计稿已经定稿，剩下的工作是让每个容器都只引用语义别名，不再出现零散的十六进制色值。</p>
+              <h2 style="font-size:16px">待办</h2>
+              <ul class="task-list">
+                <li class="task task--done"><input type="checkbox" checked><span class="task__text">收敛深色模式下的语义令牌</span></li>
+                <li class="task"><input type="checkbox"><span class="task__text">补齐抽屉里元信息的对比度</span></li>
+                <li class="task"><input type="checkbox"><span class="task__text">周三整页走查，录制三分钟演示</span></li>
+              </ul>
+              <p>关于配额，运营侧提醒回收站里的文件仍然占用空间，需要在回收站视图里明确写出来。</p>
+            </article>
+          </div>
+          <div class="phone__docacts">
+            <button class="btn btn--primary" style="flex:1"><svg class="i i--16"><use href="#i-edit"/></svg>编辑</button>
+            <button class="btn btn--ghost" style="flex:none;width:44px"><svg class="i i--16"><use href="#i-pin"/></svg></button>
+          </div>
+        </div>
+      </div>
+      <div class="anno">390 × 844 · 卡片流单列 · 卡片间距 8 · 底部 Tab 56 · FAB 52<br>文档整页：返回键 → 删 <b>?note=</b> 回列表（不再靠 CSS 猜状态）<br>编辑态在手机上同样用 textarea，软键盘不遮底部按钮</div>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<div class="toast" id="toast"></div>
+
+<script>
+/** 切屏 */
+const tabs = Array.from(document.querySelectorAll('.tab'))
+const screens = Array.from(document.querySelectorAll('.screen'))
+
+function fit() {
+  document.querySelectorAll('.screen:not([hidden]) .fit').forEach((el) => {
+    const natural = Number(el.dataset.fit) || el.offsetWidth
+    const wrap = el.parentElement
+    const scale = Math.min(1, (wrap.clientWidth - 2) / natural)
+    el.style.transform = 'scale(' + scale + ')'
+    wrap.style.height = el.offsetHeight * scale + 'px'
+  })
+}
+
+function show(id) {
+  screens.forEach((s) => { s.hidden = s.id !== id })
+  tabs.forEach((t) => t.setAttribute('aria-selected', String(t.dataset.go === id)))
+  // 每一屏都有自己的地址：方便把某一屏单独发给别人看（如 ...#s3）
+  if (location.hash !== '#' + id) history.replaceState(null, '', '#' + id)
+  requestAnimationFrame(fit)
+}
+
+document.addEventListener('click', (event) => {
+  const go = event.target.closest('[data-go]')
+  if (go) {
+    // 卡片 / 按钮上的 data-toast 也要触发
+    if (go.dataset.toast) toast(go.dataset.toast)
+    show(go.dataset.go)
+    return
+  }
+  const t = event.target.closest('[data-toast]')
+  if (t) toast(t.dataset.toast)
+})
+
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') { show('s1'); return }
+  if (event.key >= '1' && event.key <= '6') show('s' + event.key)
+  if ((event.metaKey || event.ctrlKey) && (event.key === 's' || event.key === 'S')) {
+    event.preventDefault()
+    toast('已保存 · 刚刚')
+  }
+})
+
+let toastTimer = 0
+function toast(text) {
+  const node = document.getElementById('toast')
+  node.textContent = text
+  node.classList.add('on')
+  window.clearTimeout(toastTimer)
+  toastTimer = window.setTimeout(() => node.classList.remove('on'), 1600)
+}
+
+window.addEventListener('resize', fit)
+window.addEventListener('hashchange', () => {
+  const id = location.hash.replace('#', '')
+  if (screens.some((s) => s.id === id)) show(id)
+})
+const startId = location.hash.replace('#', '')
+show(screens.some((s) => s.id === startId) ? startId : 's1')
+</script>
+</body>
+</html>
