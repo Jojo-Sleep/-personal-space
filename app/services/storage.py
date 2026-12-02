@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import hashlib
-import io
 import shutil
 import uuid
 from collections.abc import Iterator
@@ -19,7 +18,6 @@ from fastapi import UploadFile
 from app.config import settings
 
 CHUNK_SIZE = 256 * 1024  # 256KB
-MAX_UPLOAD_BYTES = settings.UPLOAD_MAX_MB * 1024 * 1024
 
 
 @runtime_checkable
@@ -31,6 +29,15 @@ class StorageService(Protocol):
 
     def open_stream(self, key: str) -> Iterator[bytes]:
         """按块读取对象。"""
+
+    def size_of(self, key: str) -> int:
+        """对象字节数。"""
+
+    def open_range(self, key: str, start: int, end: int) -> Iterator[bytes]:
+        """按块读取 `[start, end]`（闭区间），供 HTTP Range 分段使用。"""
+
+    def size_of(self, key: str) -> int:
+        """对象字节数。"""
 
     def delete(self, key: str) -> None:
         """删除对象（不存在时静默）。"""
@@ -76,6 +83,23 @@ class LocalDiskStorage:
                 chunk = handle.read(CHUNK_SIZE)
                 if not chunk:
                     break
+                yield chunk
+
+    def size_of(self, key: str) -> int:
+        """对象字节数。"""
+        return self.path_of(key).stat().st_size
+
+    def open_range(self, key: str, start: int, end: int) -> Iterator[bytes]:
+        """按块读取 `[start, end]`（闭区间）。"""
+        target = self.path_of(key)
+        remaining = end - start + 1
+        with open(target, "rb") as handle:
+            handle.seek(start)
+            while remaining > 0:
+                chunk = handle.read(min(CHUNK_SIZE, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
                 yield chunk
 
     def delete(self, key: str) -> None:
@@ -156,25 +180,42 @@ def placeholder_bytes(name: str, size: int, mime: str) -> bytes:
     return text.encode("utf-8")
 
 
-async def read_upload(upload: UploadFile, limit: int = MAX_UPLOAD_BYTES) -> bytes:
-    """读取上传内容并做大小校验（超限抛 AppError.FILE_TOO_LARGE）。"""
+async def save_upload(
+    upload: UploadFile, key: str, limit: int | None = None
+) -> tuple[int, str]:
+    """把上传流直接写入存储，边写边算 SHA-256（内存占用与文件大小无关）。
+
+    `limit` 为 `None` = 不限单文件大小（仍受空间配额约束）。超限或写入失败时
+    会清掉 `.part` 半成品，不留垃圾文件。
+    """
     from app.errors import AppError
 
-    buffer = io.BytesIO()
+    store = get_storage()
+    target = store.path_of(key)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temp = target.with_suffix(target.suffix + ".part")
+    digest = hashlib.sha256()
     total = 0
-    while True:
-        chunk = await upload.read(CHUNK_SIZE)
-        if not chunk:
-            break
-        total += len(chunk)
-        if total > limit:
-            raise AppError(
-                "FILE_TOO_LARGE",
-                f"演示版单文件上限 {settings.UPLOAD_MAX_MB}MB",
-                413,
-            )
-        buffer.write(chunk)
-    return buffer.getvalue()
+    try:
+        with open(temp, "wb") as handle:
+            while True:
+                chunk = await upload.read(CHUNK_SIZE)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if limit is not None and total > limit:
+                    raise AppError(
+                        "FILE_TOO_LARGE",
+                        f"单文件上限 {settings.UPLOAD_MAX_MB}MB",
+                        413,
+                    )
+                digest.update(chunk)
+                handle.write(chunk)
+        shutil.move(str(temp), str(target))
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise
+    return total, digest.hexdigest()
 
 
 __all__ = [
@@ -183,7 +224,6 @@ __all__ = [
     "get_storage",
     "new_key",
     "placeholder_bytes",
-    "read_upload",
-    "MAX_UPLOAD_BYTES",
+    "save_upload",
     "CHUNK_SIZE",
 ]

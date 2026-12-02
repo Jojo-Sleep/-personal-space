@@ -22,6 +22,7 @@ from datetime import datetime
 from typing import Any
 
 import anyio
+from fastapi import UploadFile
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -586,33 +587,21 @@ async def create_folder(
     return node
 
 
-async def upload(
+async def _register_upload(
     db: AsyncSession,
     *,
     owner_type: str,
     owner_id: int,
     parent_id: int | None,
-    filename: str,
-    data: bytes,
+    final_name: str,
+    key: str,
+    written: int,
+    digest: str,
     created_by: int,
-    commit: bool = True,
+    commit: bool,
 ) -> FileNode:
-    """写入文件：先校验大小与容量，再落盘、记账、写节点。"""
-    limit = settings.UPLOAD_MAX_MB * 1024 * 1024
-    if len(data) > limit:
-        raise AppError("FILE_TOO_LARGE", f"演示版单文件上限 {settings.UPLOAD_MAX_MB}MB", 413)
-    if not data:
-        raise AppError("VALIDATION_ERROR", "不能上传空文件", 422)
-
-    await quotasvc.ensure_capacity(db, owner_type, owner_id, len(data))
-
-    final_name = await unique_name(db, owner_type, owner_id, parent_id, filename or "未命名")
+    """落盘完成后统一建节点、生成缩略图、记账。"""
     store = storagesvc.get_storage()
-    key = storagesvc.new_key(owner_type, owner_id, final_name)
-    # 落盘与哈希都是阻塞 IO/CPU，放线程池，避免卡住事件循环
-    written = await anyio.to_thread.run_sync(store.save, data, key)
-    digest = await anyio.to_thread.run_sync(lambda: hashlib.sha256(data).hexdigest())
-
     node = FileNode(
         owner_type=owner_type,
         owner_id=owner_id,
@@ -645,6 +634,91 @@ async def upload(
     if commit:
         await db.commit()
     return node
+
+
+async def upload(
+    db: AsyncSession,
+    *,
+    owner_type: str,
+    owner_id: int,
+    parent_id: int | None,
+    filename: str,
+    data: bytes,
+    created_by: int,
+    commit: bool = True,
+) -> FileNode:
+    """写入内存字节（服务端生成的文档走这条）。"""
+    limit = settings.UPLOAD_MAX_MB * 1024 * 1024 or None
+    if limit is not None and len(data) > limit:
+        raise AppError("FILE_TOO_LARGE", f"单文件上限 {settings.UPLOAD_MAX_MB}MB", 413)
+    if not data:
+        raise AppError("VALIDATION_ERROR", "不能上传空文件", 422)
+
+    final_name = await unique_name(db, owner_type, owner_id, parent_id, filename or "未命名")
+    store = storagesvc.get_storage()
+    key = storagesvc.new_key(owner_type, owner_id, final_name)
+    written = await anyio.to_thread.run_sync(store.save, data, key)
+    digest = await anyio.to_thread.run_sync(lambda: hashlib.sha256(data).hexdigest())
+    try:
+        await quotasvc.ensure_capacity(db, owner_type, owner_id, written)
+    except BaseException:
+        await anyio.to_thread.run_sync(store.delete, key)
+        raise
+    return await _register_upload(
+        db,
+        owner_type=owner_type,
+        owner_id=owner_id,
+        parent_id=parent_id,
+        final_name=final_name,
+        key=key,
+        written=written,
+        digest=digest,
+        created_by=created_by,
+        commit=commit,
+    )
+
+
+async def upload_stream(
+    db: AsyncSession,
+    *,
+    owner_type: str,
+    owner_id: int,
+    parent_id: int | None,
+    filename: str,
+    upload: UploadFile,
+    created_by: int,
+    commit: bool = True,
+) -> FileNode:
+    """流式写入 HTTP 上传：内存占用与文件大小无关。
+
+    单文件大小只受磁盘与空间配额约束；`PS_UPLOAD_MAX_MB=0` 时不设上限。
+    """
+    limit = settings.UPLOAD_MAX_MB * 1024 * 1024 or None
+    final_name = await unique_name(db, owner_type, owner_id, parent_id, filename or "未命名")
+    store = storagesvc.get_storage()
+    key = storagesvc.new_key(owner_type, owner_id, final_name)
+    written, digest = await storagesvc.save_upload(upload, key, limit)
+    if not written:
+        await anyio.to_thread.run_sync(store.delete, key)
+        raise AppError("VALIDATION_ERROR", "不能上传空文件", 422)
+    try:
+        await quotasvc.ensure_capacity(db, owner_type, owner_id, written)
+    except BaseException:
+        # 容量不足：把刚落盘的文件删掉，别让它占着磁盘
+        await anyio.to_thread.run_sync(store.delete, key)
+        raise
+    return await _register_upload(
+        db,
+        owner_type=owner_type,
+        owner_id=owner_id,
+        parent_id=parent_id,
+        final_name=final_name,
+        key=key,
+        written=written,
+        digest=digest,
+        created_by=created_by,
+        commit=commit,
+    )
 
 
 async def create_document(

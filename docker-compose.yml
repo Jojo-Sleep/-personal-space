@@ -30,8 +30,9 @@ services:
       PS_STORAGE_DIR: "/data-store/files"
       PS_THUMB_DIR: "/data-store/thumbs"
       PS_EXPORT_DIR: "/data-store/exports"
-      # 单文件上传上限（MB），需与 Nginx 的 client_max_body_size 保持一致
-      PS_UPLOAD_MAX_MB: "50"
+      # 单文件上传上限（MB）：0 = 不设上限（仍受用户/空间配额与磁盘容量约束）。
+      # 后端改为流式落盘，内存占用与文件大小无关；Nginx 的 client_max_body_size 也设为 0。
+      PS_UPLOAD_MAX_MB: "0"
     volumes:
       # ① SQLite 留在命名卷里：WAL 依赖共享内存映射（-shm），
       #    在 Windows 目录 bind mount（9p/virtiofs）上文件锁不可靠，

@@ -70,7 +70,7 @@ async function load(silent = false) {
     canEdit.value = Boolean(data.can_edit)
     attemptsLeft.value = data.attempts_left || 0
     blocked.value = Boolean(data.blocked)
-    uploadMaxMb.value = data.upload_max_mb || 10
+    uploadMaxMb.value = data.upload_max_mb ?? 10
     // 单文件编辑链接：打开即进编辑器（共享表格式体验），关闭后不再自动弹
     if (state.value === 'browse' && canEdit.value && !autoOpened) {
       const first = items.value[0]
@@ -380,7 +380,9 @@ onUnmounted(() => {
       <label class="share-drop" for="share-file">
         <Icon name="inbox" :size="26" />
         <span class="share-drop__title">点击选择文件，或把文件拖到这里</span>
-        <span class="share-drop__hint meta">演示版单文件上限 {{ uploadMaxMb }}MB</span>
+        <span class="share-drop__hint meta">
+          {{ uploadMaxMb ? `单文件上限 ${uploadMaxMb}MB` : '不限制单文件大小（受空间配额约束）' }}
+        </span>
       </label>
       <input
         id="share-file"

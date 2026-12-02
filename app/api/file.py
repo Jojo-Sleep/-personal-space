@@ -89,6 +89,36 @@ def _inline_disposition(name: str, mime: str) -> str:
     return f"{kind}; filename*=UTF-8''{quote(name)}"
 
 
+def _parse_range(value: str, total: int) -> tuple[int, int] | None:
+    """解析单段 `Range: bytes=...`，返回闭区间 `(start, end)`。
+
+    只处理第一个区间（多区间请求退回整段响应即可）；越界或语法错误返回 `None`，
+    由调用方回 `416`。iOS Safari 播放视频必须拿到 `206`，否则直接拒绝播放。
+    后缀写法 `bytes=-500`（最后 500 字节）也要支持，Safari 探针会发它。
+    """
+    lowered = (value or "").strip().lower()
+    if not lowered.startswith("bytes=") or total <= 0:
+        return None
+    spec = lowered[len("bytes=") :].split(",")[0].strip()
+    if "-" not in spec:
+        return None
+    head, tail = spec.split("-", 1)
+    try:
+        if not head:
+            length = int(tail)
+            if length <= 0:
+                return None
+            start, end = max(total - length, 0), total - 1
+        else:
+            start = int(head)
+            end = int(tail) if tail else total - 1
+    except ValueError:
+        return None
+    if start < 0 or start >= total or end < start:
+        return None
+    return start, min(end, total - 1)
+
+
 def _read_preview(key: str, limit: int) -> tuple[bytes, bool]:
     """同步读取预览字节（在线程池里执行，避免阻塞事件循环）。"""
     store = storagesvc.get_storage()
@@ -342,14 +372,13 @@ async def upload_file(
     await _guard_parent(db, user, parent_id, otype, oid, permsvc.UPLOAD)
 
     filename = file.filename or "未命名"
-    data = await storagesvc.read_upload(file, settings.UPLOAD_MAX_MB * 1024 * 1024)
-    node = await filesvc.upload(
+    node = await filesvc.upload_stream(
         db,
         owner_type=otype,
         owner_id=oid,
         parent_id=parent_id,
         filename=filename,
-        data=data,
+        upload=file,
         created_by=user.id,
     )
     await auditsvc.record_activity(
@@ -788,14 +817,18 @@ async def raw_file(
 
     `ETag` 由节点 `updated_at` + 体积派生，命中 `If-None-Match` 直接 304。
 
-    刻意**不支持 Range**：占位实现里没有随机读，声明了 `Accept-Ranges` 反而会让
-    浏览器发出 206 请求、卡住播放。视频进度条因此不可拖动（演示版可接受）。
+    支持单段 `Range`（`206`）：iOS Safari 的 `<video>` 强制要求分段请求，
+    没有 `206` 会直接拒绝播放；同时返回 `Accept-Ranges: bytes` 让进度条可拖动。
     """
     node = await permsvc.require_node(db, node_id, user, permsvc.VIEW)
     if node.is_dir:
         return json_err("VALIDATION_ERROR", "文件夹不支持预览", 422)
 
     mime = node.mime or "application/octet-stream"
+    # 安卓 / 微信内置浏览器不认 `video/quicktime`（iPhone 录的 .mov 常被标成它），
+    # 但 H.264 的 .mov 与 MP4 是同一套容器结构，按 `video/mp4` 返回才能播放。
+    if mime == "video/quicktime":
+        mime = "video/mp4"
     stamp = node.updated_at or node.created_at
     etag = f'W/"{node.id}-{int(stamp.timestamp())}-{int(node.size or 0)}"'
     headers = {
@@ -807,6 +840,26 @@ async def raw_file(
         return Response(status_code=304, headers=headers)
     store = storagesvc.get_storage()
     if node.storage_key and store.exists(node.storage_key):
+        total = store.size_of(node.storage_key)
+        # 有真实对象才谈得上分段；占位内容按整段返回（本来就没法播）。
+        headers["Accept-Ranges"] = "bytes"
+        headers["Content-Length"] = str(total)
+        parsed = _parse_range(request.headers.get("range", ""), total)
+        if request.headers.get("range") and parsed is None:
+            return Response(
+                status_code=416,
+                headers={"Content-Range": f"bytes */{total}"},
+            )
+        if parsed is not None:
+            start, end = parsed
+            headers["Content-Range"] = f"bytes {start}-{end}/{total}"
+            headers["Content-Length"] = str(end - start + 1)
+            return StreamingResponse(
+                store.open_range(node.storage_key, start, end),
+                status_code=206,
+                media_type=mime,
+                headers=headers,
+            )
         return StreamingResponse(
             store.open_stream(node.storage_key), media_type=mime, headers=headers
         )

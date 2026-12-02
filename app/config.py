@@ -62,6 +62,7 @@ class Settings(BaseSettings):
     BOOTSTRAP_ADMIN_PASSWORD: str = ""
 
     # ---- 业务上限 ----
+    # 单文件上传上限（MB）；0 = 不设上限（仍受空间配额与磁盘容量约束）
     UPLOAD_MAX_MB: int = 10
     TRASH_RETENTION_DAYS: int = 30
 

@@ -30,7 +30,6 @@ from app.services import file as filesvc
 from app.services import office as officesvc
 from app.services import share as sharesvc
 from app.services import stats
-from app.services import storage as storagesvc
 
 from app.api import json_err, json_ok  # noqa: E402
 
@@ -223,8 +222,7 @@ async def share_upload(
         return json_err("FORBIDDEN", "请先输入提取码", 403)
 
     filename = file.filename or "未命名"
-    data = await storagesvc.read_upload(file, settings.UPLOAD_MAX_MB * 1024 * 1024)
-    await sharesvc.deliver_upload(db, link, filename=filename, data=data)
+    await sharesvc.deliver_upload(db, link, filename=filename, upload=file)
     return json_ok({"ok": True, "filename": filename})
 
 

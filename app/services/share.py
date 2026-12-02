@@ -15,6 +15,8 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from fastapi import UploadFile
+
 from app.config import settings
 from app.db.base import app_time, smart_time
 from app.errors import AppError, NotFoundError
@@ -314,7 +316,7 @@ async def deliver_upload(
     link: ShareLink,
     *,
     filename: str,
-    data: bytes,
+    upload: UploadFile,
     created_by: int | None = None,
 ) -> FileNode:
     """投递箱上传：落到空间根目录，绝不返回其他文件信息。"""
@@ -328,13 +330,13 @@ async def deliver_upload(
     if root is not None and root.is_dir:
         parent_id = root.id
 
-    node = await filesvc.upload(
+    node = await filesvc.upload_stream(
         db,
         owner_type=OWNER_SPACE,
         owner_id=link.space_id,
         parent_id=parent_id,
         filename=filename,
-        data=data,
+        upload=upload,
         created_by=created_by or link.created_by or 0,
     )
     await touch(db, link)
