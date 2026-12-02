@@ -988,15 +988,21 @@ async function submitRename() {
   }
 }
 
-/** 删除选中文件（进回收站）。 */
+/** 删除选中文件（云空间进回收站；共享空间没有回收站，删除后无法还原）。 */
 async function deleteSelected() {
   const row = selected.value
   if (!row) return
+  // 共享空间的回收站暂未开放，提示语不能再承诺"可在回收站里还原"
+  const inSpace = props.ownerType === 'space'
   const accepted = await ui.ask({
     title: `删除「${row.name}」？`,
     desc: row.is_dir
-      ? '文件夹连同里面的所有文件都会进回收站，可在回收站里还原。'
-      : '文件仍占用配额，可在回收站里还原或彻底删除。',
+      ? inSpace
+        ? '文件夹连同里面的所有文件都会被删除，且不会进入回收站，无法还原。'
+        : '文件夹连同里面的所有文件都会进回收站，可在回收站里还原。'
+      : inSpace
+        ? '文件会被删除，且不会进入回收站，无法还原。'
+        : '文件仍占用配额，可在回收站里还原或彻底删除。',
     okLabel: '删除',
     tone: 'danger',
   })
@@ -1013,7 +1019,7 @@ async function deleteSelected() {
       delete tree[keyOf(row.id)]
       expanded.delete(keyOf(row.id))
     }
-    toast.success('已移入回收站')
+    toast.success(inSpace ? '已删除' : '已移入回收站')
     clearSelection()
     emit('changed')
   } catch (error) {
