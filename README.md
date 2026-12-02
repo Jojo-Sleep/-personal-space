@@ -30,7 +30,6 @@
 | **`docs/09-SHARED-SPACE-PLAN.md`** | **共享空间改造方案** —— 真实文件管理器 / 邀请链接 / 空间可见性 / 存储迁移的设计与验收 |
 | **`docs/10-FILE-EXPLORER.md`** | **文件树与在线编辑** —— 树形浏览器、右栏预览、纯文本编辑（含 Office 生成）、删掉的区块与取舍 |
 | `docs/01-PRD.md` / `02-ARCHITECTURE.md` | 需求与架构（历史报告，部分口径已被现架构取代） |
-| `docs/03-QA-REPORT.md` / `05-QA-SPA-REPORT.md` | 两轮 QA 报告（历史） |
 | `docs/04-VUE-MIGRATION.md` | SSR → Vue 3 SPA 的迁移设计（历史） |
 
 ## 启动

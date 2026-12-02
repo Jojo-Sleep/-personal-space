@@ -33,11 +33,10 @@ export function userDetail(id) {
  * 新建前台账号（仅管理员）。
  *
  * 关闭演示种子后这是系统里唯一的建号入口。入参校验与唯一性判定都在后端：
- * 用户名/邮箱重复返回 409（`USERNAME_TAKEN` / `EMAIL_TAKEN`），
- * 字段不合法返回 422（`VALIDATION_ERROR`），前端就地展示 `error.message`。
+ * 用户名重复返回 409（`USERNAME_TAKEN`），字段不合法返回 422
+ * （`VALIDATION_ERROR`），前端就地展示 `error.message`。
  *
- * @param {{username: string, email: string, display_name: string, password: string,
- *          quota_gb?: number, group_name?: string}} payload 新账号信息
+ * @param {{username: string, password: string, quota_gb?: number}} payload 新账号信息
  * @returns {Promise<object>} `{ok, user}`
  */
 export function createUser(payload) {
@@ -64,7 +63,7 @@ export function kick(id) {
 }
 
 /**
- * 重置密码（返回一次性临时密码）。
+ * 重置密码（固定重置为 12345678，返回该密码）。
  * @param {number} id 用户 id
  * @returns {Promise<{ok: boolean, temp_password: string}>} 结果
  */

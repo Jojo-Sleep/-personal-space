@@ -55,7 +55,7 @@ os.environ["PS_EXPORT_DIR"] = str(TMP_ROOT / "bootstrap-exports")
 os.environ["PS_DEMO_MODE"] = "true"
 
 import httpx  # noqa: E402
-from sqlalchemy import event, text  # noqa: E402
+from sqlalchemy import event, select, text  # noqa: E402
 from sqlalchemy.ext.asyncio import (  # noqa: E402
     AsyncSession,
     async_sessionmaker,
@@ -68,6 +68,7 @@ from app.db import session as session_module  # noqa: E402
 from app.db.base import Base  # noqa: E402
 from app.db.seed_content import DEMO_PASSWORD  # noqa: E402
 from app.main import app  # noqa: E402
+from app.models.user import User  # noqa: E402
 from app.services import stats as stats_service  # noqa: E402
 from app.services import storage as storage_service  # noqa: E402
 
@@ -502,26 +503,40 @@ async def client(db):
 
 @pytest_asyncio.fixture
 async def auth_client(db):
-    """`auth_client(email)` 工厂：走 `POST /api/auth/login` 登录，返回带 Cookie 的客户端。"""
+    """`auth_client(username)` 工厂：走 `POST /api/auth/login` 登录，返回带 Cookie 的客户端。
+
+    登录只认用户名；传邮箱时先查库换成 username，方便沿用按邮箱写的老用例。
+    """
     created: list[httpx.AsyncClient] = []
 
     async def _login(
-        email: str, password: str = DEMO_PASSWORD, *, remember: bool = False
+        identifier: str, password: str = DEMO_PASSWORD, *, remember: bool = False
     ) -> httpx.AsyncClient:
+        username = identifier
+        if "@" in identifier:
+            async with session_module.SessionLocal() as session:
+                row = (
+                    await session.execute(select(User).where(User.email == identifier))
+                ).scalar_one_or_none()
+            if row is not None:
+                username = row.username
+
         http_client = _make_client()
         created.append(http_client)
         response = await http_client.post(
             "/api/auth/login",
-            json={"email": email, "password": password, "remember": remember},
+            json={"username": username, "password": password, "remember": remember},
         )
         assert response.status_code == 200, (
-            f"登录 {email} 未成功：status={response.status_code} "
+            f"登录 {identifier} 未成功：status={response.status_code} "
             f"body={response.text[:300]}"
         )
         payload = response.json()
-        assert payload["code"] == "OK", f"登录 {email} 返回失败：{payload}"
-        assert payload["data"]["ok"] is True, f"登录 {email} 未通过：{payload}"
-        assert settings.SESSION_COOKIE in http_client.cookies, f"{email} 登录后未写入会话 Cookie"
+        assert payload["code"] == "OK", f"登录 {identifier} 返回失败：{payload}"
+        assert payload["data"]["ok"] is True, f"登录 {identifier} 未通过：{payload}"
+        assert settings.SESSION_COOKIE in http_client.cookies, (
+            f"{identifier} 登录后未写入会话 Cookie"
+        )
         return http_client
 
     try:

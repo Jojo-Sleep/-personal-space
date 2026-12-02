@@ -35,6 +35,16 @@ export function deliverUpload(code, file, onProgress) {
 }
 
 /**
+ * 公开分享页的缩略图地址（预览 / 下载模式）。
+ * @param {string} code 短码
+ * @param {number} nodeId 节点 id
+ * @returns {string} 缩略图 URL
+ */
+export function thumbUrl(code, nodeId) {
+  return `/api/share/${encodeURIComponent(code)}/files/${nodeId}/thumb`
+}
+
+/**
  * 下载地址（仅 `can_download` 为 true 时可用）。
  * @param {string} code 短码
  * @param {number} nodeId 节点 id

@@ -32,7 +32,7 @@ FAIL_WINDOW_MINUTES = 15
 FAIL_LIMIT = 5
 LOCK_SECONDS = 3
 
-ERROR_INVALID = "邮箱或密码不正确"
+ERROR_INVALID = "用户名或密码不正确"
 ERROR_DISABLED = "该账号已被禁用，请联系管理员"
 ERROR_CAPTCHA = "请完成人机验证后重试"
 
@@ -84,15 +84,15 @@ def progressive_delay_ms(failures: int) -> int:
 
 
 async def failure_count(
-    db: AsyncSession, email: str, window_minutes: int = FAIL_WINDOW_MINUTES
+    db: AsyncSession, login_input: str, window_minutes: int = FAIL_WINDOW_MINUTES
 ) -> int:
-    """近 N 分钟内该输入邮箱的失败次数（权威口径，真实墙钟）。"""
+    """近 N 分钟内该登录名的失败次数（权威口径，真实墙钟）。"""
     since = login_clock() - timedelta(minutes=window_minutes)
     total = await db.execute(
         select(func.count())
         .select_from(LoginLog)
         .where(
-            LoginLog.email_input == email,
+            LoginLog.email_input == login_input,
             LoginLog.success.is_(False),
             LoginLog.created_at >= since,
         )
@@ -100,16 +100,14 @@ async def failure_count(
     return int(total.scalar_one() or 0)
 
 
-async def _find_user(db: AsyncSession, identifier: str) -> User | None:
-    """邮箱或用户名查账号（都做小写化）。"""
-    key = (identifier or "").strip()
+async def _find_user(db: AsyncSession, username: str) -> User | None:
+    """按用户名查账号（大小写不敏感）。邮箱不参与登录。"""
+    key = (username or "").strip()
     if not key:
         return None
     lowered = key.lower()
     result = await db.execute(
-        select(User).where(
-            (func.lower(User.email) == lowered) | (func.lower(User.username) == lowered)
-        )
+        select(User).where(func.lower(User.username) == lowered)
     )
     return result.scalar_one_or_none()
 
@@ -125,7 +123,7 @@ def _client_meta(request) -> tuple[str, str]:
 async def authenticate(
     db: AsyncSession,
     *,
-    email: str,
+    username: str,
     password: str,
     request=None,
     remember: bool = False,
@@ -133,11 +131,11 @@ async def authenticate(
     """校验账号密码并建立会话。
 
     Args:
-        email: 邮箱或用户名（登录框允许两者）。
+        username: 登录用户名（邮箱不参与登录）。
         password: 明文密码。
         remember: 记住这台设备 30 天。
     """
-    identifier = (email or "").strip()
+    identifier = (username or "").strip()
     fails = await failure_count(db, identifier)
 
     if fails >= FAIL_LIMIT:

@@ -146,20 +146,18 @@ async def create_user(
     账号与配额账本行一并建立（见 `adminsvc.create_user`），新账号首次登录即显示
     「0 B / N GB」，上传后按真实字节累加。
 
-    Body: `{username, email, display_name, password, quota_gb?, group_name?}`
+    Body: `{username, password, quota_gb?}` —— 用户名是唯一身份，邮箱 / 展示名 /
+    所属组都不再由管理员填写。
     - 校验失败 → 422 `VALIDATION_ERROR`；
-    - 用户名 / 邮箱重复 → 409 `USERNAME_TAKEN` / `EMAIL_TAKEN`（不是 500）。
+    - 用户名重复 → 409 `USERNAME_TAKEN`（不是 500）。
     """
     permsvc.assert_admin(admin, "users:write")
     body = await _payload(request)
     row = await adminsvc.create_user(
         db,
         username=body.get("username"),
-        email=body.get("email"),
-        display_name=body.get("display_name"),
         password=body.get("password"),
         quota_gb=body.get("quota_gb", adminsvc.DEFAULT_NEW_USER_QUOTA_GB),
-        group_name=body.get("group_name"),
     )
 
     await auditsvc.record_activity(
@@ -169,10 +167,9 @@ async def create_user(
         action="USER_CREATED",
         target_type="user",
         target_id=row.user.id,
-        title=f"新建了账号 {row.user.display_name}",
+        title=f"新建了账号 {row.user.username}",
         detail={
             "username": row.user.username,
-            "email": row.user.email,
             "quota_gb": round(row.quota.capacity / 1024**3, 1),
         },
     )
@@ -182,10 +179,7 @@ async def create_user(
             "user": {
                 "id": row.user.id,
                 "username": row.user.username,
-                "display_name": row.user.display_name,
-                "email": row.user.email,
                 "avatar_color": row.user.avatar_color,
-                "group_label": row.group_label,
                 "quota_gb": round(row.quota.capacity / 1024**3, 1),
                 "quota": quota_payload(row.quota),
                 "pct": int(row.pct),
@@ -292,14 +286,12 @@ async def user_detail(
     return json_ok(
         {
             "id": user.id,
-            "display_name": user.display_name,
-            "email": user.email,
-            "group": row.group_label,
+            "username": user.username,
             "status_label": row.status_label,
             "quota_text": row.quota.summary,
             "logins": [
                 {
-                    "email": item.email_input,
+                    "account": item.email_input,
                     "success": item.success,
                     "time": item.created_at.strftime("%m-%d %H:%M") if item.created_at else "",
                 }
@@ -476,8 +468,8 @@ async def admin_users_list(
             "rows": [
                 {
                     "id": row.user.id,
+                    "username": row.user.username,
                     "display_name": row.user.display_name,
-                    "email": row.user.email,
                     "avatar_color": row.user.avatar_color,
                     "group_label": row.group_label,
                     # 「低额配额」组的行需要在所属组列用赭石提示（与 SSR 模板同一判定）

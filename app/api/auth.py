@@ -1,4 +1,4 @@
-"""会话与外壳接口：`/api/bootstrap`、`/api/auth/login`、`/api/auth/register`、`/api/auth/logout`。
+"""会话与外壳接口：`/api/bootstrap`、`/api/auth/login`、`/api/auth/logout`。
 
 设计依据：docs/04-VUE-MIGRATION.md §2.3（P0 会话与外壳）。
 `bootstrap` 一次调用喂饱整个外壳（用户 / 后台身份 / 主题 / 品牌 / 导航 / 配额），
@@ -7,7 +7,6 @@
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request
@@ -145,16 +144,16 @@ async def login(request: Request, db: AsyncSession = Depends(get_db)):
     达到失败上限时返回 429 `RATE_LIMITED`（带 `lock_seconds` 供按钮倒计时）。
     """
     body = await _payload(request)
-    email = str(body.get("email", "")).strip()
+    username = str(body.get("username", "")).strip()
     password = str(body.get("password", ""))
     remember = bool(body.get("remember"))
     next_url = safe_next(str(body.get("next") or ""))
 
-    if not email or not password:
-        return json_err("VALIDATION_ERROR", "请填写邮箱与密码", 422)
+    if not username or not password:
+        return json_err("VALIDATION_ERROR", "请填写用户名与密码", 422)
 
     result = await authsvc.authenticate(
-        db, email=email, password=password, request=request, remember=remember
+        db, username=username, password=password, request=request, remember=remember
     )
 
     if not result.ok:
@@ -165,7 +164,7 @@ async def login(request: Request, db: AsyncSession = Depends(get_db)):
             "admin": None,
             # 前端 http.js 解包后只拿得到 `data`，信封顶层 message 会被丢掉；
             # 这里冗余一份**错误原因**：非 INVALID 的错误（如账号禁用）才不会被
-            # 前端兜底成笼统的「邮箱或密码不正确」。次数刻意不塞进来 —— 由
+            # 前端兜底成笼统的「用户名或密码不正确」。次数刻意不塞进来 —— 由
             # `remaining` 单独给，登录页自己渲染「还可尝试 N 次」，避免两行重复。
             "message": result.error or result.message,
             "remaining": int(result.remaining),
@@ -200,101 +199,6 @@ async def login(request: Request, db: AsyncSession = Depends(get_db)):
     return response
 
 
-def _username_from_email(email: str) -> str:
-    """由邮箱本地部分造一个合法登录名（3–32 位字母/数字/下划线）。
-
-    邮箱的 `.` `-` `+` 在用户名规则里非法，统一折成 `_`；太短的补 `user`，
-    太长的截断。真正的唯一性由 `_unique_username` 再查一次库。
-    """
-    local = (email.split("@", 1)[0] or "").lower()
-    cleaned = re.sub(r"[^a-z0-9]+", "_", local).strip("_")
-    if len(cleaned) < 3:
-        cleaned = f"{cleaned}user" if cleaned else "user"
-    return cleaned[:32]
-
-
-async def _unique_username(db: AsyncSession, email: str) -> str:
-    """撞名时追加 `_2` / `_3`…（后缀计入 32 位上限）。"""
-    base = _username_from_email(email)
-    for index in range(1, 51):
-        candidate = base if index == 1 else f"{base[:29]}_{index}"
-        hit = await db.execute(
-            select(User.id).where(func.lower(User.username) == candidate.lower())
-        )
-        if hit.scalar_one_or_none() is None:
-            return candidate
-    raise RuntimeError("无法为注册账号分配唯一用户名")
-
-
-@router.post("/auth/register")
-async def register(request: Request, db: AsyncSession = Depends(get_db)):
-    """邮箱 + 密码直接开通账号，**不发送/校验任何验证码**，注册完自动登录。
-
-    复用 `adminsvc.create_user`（邮箱格式、密码长度、唯一性、argon2id 哈希、
-    配额账本一行全在里面），再用 `authsvc.authenticate` 建会话写 Cookie。
-    `create_user(commit=False)` + `authenticate` 内部的 commit 保证「账号 +
-    账本 + 会话」在同一事务里落库，不会出现「账号建好了却没登录」。
-
-    返回体与 `/api/auth/login` 同构，前端可以共用一套跳转逻辑。
-    """
-    body = await _payload(request)
-    email = str(body.get("email", "")).strip()
-    password = str(body.get("password", ""))
-    display_name = str(body.get("display_name", "")).strip()
-    next_url = safe_next(str(body.get("next") or ""))
-
-    if not email or not password:
-        return json_err("VALIDATION_ERROR", "请填写邮箱与密码", 422)
-
-    username = await _unique_username(db, email)
-    await adminsvc.create_user(
-        db,
-        username=username,
-        email=email,
-        display_name=display_name or username,
-        password=password,
-        commit=False,
-    )
-
-    result = await authsvc.authenticate(
-        db, email=email, password=password, request=request, remember=False
-    )
-    if not result.ok or result.user is None:
-        return json_err("INTERNAL_ERROR", "账号已开通，自动登录未完成，请直接用邮箱密码登录", 500)
-
-    user = result.user
-    admin = await admin_payload(db, user)
-    await auditsvc.record_activity(
-        db,
-        actor_id=user.id,
-        actor_name=user.display_name,
-        action="USER_REGISTERED",
-        target_type="user",
-        target_id=user.id,
-        title=f"新用户注册 {user.email}",
-    )
-
-    data = {
-        "ok": True,
-        "next": next_url or ("/admin" if admin else "/space"),
-        "user": user_payload(user),
-        "admin": admin,
-        "remaining": int(result.remaining),
-        "requires_captcha": False,
-        "lock_seconds": 0,
-    }
-    response = json_ok(data)
-    if result.sid:
-        set_cookie(
-            response,
-            settings.SESSION_COOKIE,
-            sign_token(result.sid),
-            max_age=authsvc.session_max_age(False),
-            http_only=True,
-        )
-    return response
-
-
 @router.post("/auth/logout")
 async def logout(request: Request, db: AsyncSession = Depends(get_db)):
     """登出：撤销会话 + 清 Cookie，幂等（无会话也返回 200）。"""
@@ -320,11 +224,11 @@ def me_payload(user: User) -> dict[str, Any]:
         "group_name": user.group_name or "",
         # 只读字段的说明，前端据此渲染"为什么不能改"
         "editable": {
-            "display_name": True,
+            "username": True,
             "avatar_color": True,
             "theme": True,
+            "display_name": False,
             "email": False,
-            "username": False,
             "group_name": False,
         },
     }
@@ -344,17 +248,25 @@ async def update_me(
     user: User = Depends(api_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """更新个人资料（字段白名单：显示名 / 头像色 / 主题）。
+    """更新个人资料（字段白名单：用户名 / 头像色 / 主题）。
 
-    邮箱与用户名**刻意不可改**：邮箱变更需要重新验证归属；
-    用户名是 ACL 的 `subject_key`，改了会让历史权限记录对不上。
+    用户名是唯一的身份字段，允许本人修改；权限记录用 `user.id` 做 subject，
+    改名不会影响历史授权。展示名不再单独维护，改名时与用户名保持一致。
     """
     body = await _payload(request)
 
-    if "display_name" in body:
-        name = str(body.get("display_name") or "").strip()
-        if not 1 <= len(name) <= 32:
-            return json_err("VALIDATION_ERROR", "显示名需为 1–32 个字符", 422)
+    if "username" in body:
+        name = str(body.get("username") or "").strip()
+        if not adminsvc.USERNAME_PATTERN.match(name):
+            return json_err("VALIDATION_ERROR", adminsvc.USERNAME_HINT, 422)
+        taken = await db.execute(
+            select(User.id).where(
+                func.lower(User.username) == name.lower(), User.id != user.id
+            )
+        )
+        if taken.scalar_one_or_none() is not None:
+            return json_err("USERNAME_TAKEN", f"用户名「{name}」已被占用", 409)
+        user.username = name
         user.display_name = name
 
     if "avatar_color" in body:

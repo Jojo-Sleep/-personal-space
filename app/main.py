@@ -118,10 +118,10 @@ def _report_seed_disabled() -> None:
 def _bootstrap_username(email: str) -> str:
     """从邮箱前缀派生合法的 `User.username`。
 
-    `User.username` 有 unique 约束且只接受 `[A-Za-z0-9_]`、3–32 位
+    `User.username` 有 unique 约束且只接受 `[A-Za-z0-9_]`、1–32 位
     （见 `adminsvc.USERNAME_PATTERN`），而运维只会填邮箱：
     `ops@example.com` → `ops`，`zhang.san@example.com` → `zhangsan`。
-    清洗后不足 3 位时补 `admin`，保证一定合法。
+    清洗后不足 3 位时补 `admin`，保持可读性且一定合法。
     """
     prefix = (email or "").split("@", 1)[0]
     cleaned = re.sub(r"[^A-Za-z0-9_]", "", prefix)[:32]

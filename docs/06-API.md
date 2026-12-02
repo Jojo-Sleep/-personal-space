@@ -71,7 +71,7 @@
 
 > **为什么"密码错"返回 200**：前端拦截器把 401 统一当作"被踢下线"处理并跳登录页。
 > 若密码错也回 401，用户会看到登录页刷两次。因此密码错走 `200 + ok:false + remaining`。
-> 「请填写邮箱与密码」这类**格式**问题仍走 422。
+> 「请填写用户名与密码」这类**格式**问题仍走 422。
 
 ---
 
@@ -80,11 +80,10 @@
 | 方法 | 路径 | 鉴权 | 说明 |
 |---|---|---|---|
 | GET | `/api/bootstrap` | 匿名可 | 一次性拿齐外壳上下文：用户、品牌、主题、导航、配额 |
-| POST | `/api/auth/login` | 匿名 | 登录，成功写 `zsid` Cookie |
-| POST | `/api/auth/register` | 匿名 | 免费注册：邮箱 + 密码直接开通，**不发送/校验验证码**，成功后自动登录并写 `zsid` Cookie |
+| POST | `/api/auth/login` | 匿名 | 用户名 + 密码登录，成功写 `zsid` Cookie |
 | POST | `/api/auth/logout` | 匿名可 | 登出，撤销会话 + 清 Cookie（幂等） |
 | GET | `/api/me` | 登录 | 个人资料 + 可选头像色 |
-| PATCH | `/api/me` | 登录 | 改 `display_name` / `avatar_color` / `theme`（白名单） |
+| PATCH | `/api/me` | 登录 | 改 `username` / `avatar_color` / `theme`（白名单） |
 
 ### GET /api/bootstrap
 
@@ -113,7 +112,7 @@
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `email` | string | ✅ | 登录邮箱 |
+| `username` | string | ✅ | 登录用户名（邮箱不参与登录） |
 | `password` | string | ✅ | 密码 |
 | `remember` | bool | ❌ | true → 会话 30 天，否则 7 天 |
 | `next` | string | ❌ | 登录后跳转路径（只接受站内相对路径） |
@@ -125,52 +124,16 @@
 ```json
 { "code": "OK", "data": {
   "ok": false, "next": "", "user": null, "admin": null,
-  "message": "邮箱或密码不正确",
+  "message": "用户名或密码不正确",
   "remaining": 3, "requires_captcha": false, "lock_seconds": 0
-}, "message": "邮箱或密码不正确，还可尝试 3 次" }
+}, "message": "用户名或密码不正确，还可尝试 3 次" }
 ```
 
-- `data.message` 是**错误原因**（`ERROR_INVALID` / `ERROR_DISABLED` / `ERROR_CAPTCHA`）：前端 `http.js` 解包后只拿得到 `data`，信封顶层 `message` 会被丢掉，所以这里必须冗余一份，否则「账号被禁用」会被前端兜底成「邮箱或密码不正确」。
+- `data.message` 是**错误原因**（`ERROR_INVALID` / `ERROR_DISABLED` / `ERROR_CAPTCHA`）：前端 `http.js` 解包后只拿得到 `data`，信封顶层 `message` 会被丢掉，所以这里必须冗余一份，否则「账号被禁用」会被前端兜底成「用户名或密码不正确」。
 - **次数刻意不放进 `data.message`**：由 `data.remaining` 单独给，登录页自己渲染「还可尝试 N 次」，避免错误条与下方提示两行重复。信封顶层 `message` 仍是给 API 消费者的完整文案（含次数）。
 - 连续失败第 3 / 4 次有 1s / 2s 渐进延迟；达 5 次 → **429** `RATE_LIMITED`，`data.lock_seconds=3`（前端按钮倒计时），且**不再校验密码**。
 
 > **失败限流走真实墙钟**：`app_time()` 在演示模式下固定为 `2026-10-18 09:00 UTC`，若用它算「近 15 分钟」窗口，写进去的失败记录永远等于窗口基准、永不过期 —— 用户累计 5 次失败后即使密码正确也会被永久挡在门外且不会自动解锁。因此 `authsvc.login_clock()` 使用 `utcnow()`（真实墙钟、naive UTC，与全库时间列约定一致），`failure_count()` 与 `LoginLog.created_at` 都走它；会话签发、分享有效期、审计展示等其它业务仍走 `app_time()` 演示时钟。
-
-### POST /api/auth/register
-
-演示版免费注册。**没有短信 / 邮箱验证码环节**：请求体里不需要（也不读取）任何 `code` / `verify` / `captcha` 字段。
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `email` | string | ✅ | 注册邮箱，唯一（大小写不敏感） |
-| `password` | string | ✅ | 明文密码，至少 8 位，落库为 argon2id 哈希 |
-| `display_name` | string | ❌ | 展示名，不填则用邮箱前缀生成的登录名 |
-| `next` | string | ❌ | 注册后跳转路径（只接受站内相对路径，默认 `/space`） |
-
-实现要点：
-
-- 复用 `adminsvc.create_user`（邮箱格式 / 密码长度 / 唯一性 / 配额账本行一次建好）；
-- 登录名由邮箱本地部分折成 `3–32` 位 `[A-Za-z0-9_]`，撞名时追加 `_2` / `_3`…；
-- `create_user(commit=False)` + `authsvc.authenticate()` 内部的 commit 保证「账号 + 账本 + 会话」在同一事务落库；
-- 返回体与 `POST /api/auth/login` **同构**，前端共用一个跳转分支；同时写一条 `USER_REGISTERED` 活动流；
-- 前端有「确认密码」二次输入（防止手输错），但**该字段不发往后端**——后端只认 `password`，接口契约不因此变复杂。
-
-成功：
-
-```json
-{ "code": "OK", "data": {
-  "ok": true, "next": "/space",
-  "user": { "id": 12, "display_name": "newcomer", "email": "newcomer@example.com",
-            "avatar_color": "#14161A", "theme": "light" },
-  "admin": null, "remaining": 5, "requires_captcha": false, "lock_seconds": 0
-} }
-```
-
-| 情况 | HTTP | code |
-|---|---|---|
-| 邮箱格式错 / 密码少于 8 位 / 缺字段 | 422 | `VALIDATION_ERROR` |
-| 邮箱已被注册 | 409 | `EMAIL_TAKEN`（文案：邮箱「x」已被注册） |
-| 自动登录未完成（理论上不发生） | 500 | `INTERNAL_ERROR` |
 
 ### POST /api/auth/logout
 
@@ -185,8 +148,8 @@
   "user": {
     "id": 1, "username": "lin", "display_name": "林知远", "email": "lin@zhiyuan.dev",
     "avatar_color": "#14161A", "theme": "light", "group_name": "产品研发组",
-    "editable": { "display_name": true, "avatar_color": true, "theme": true,
-                  "email": false, "username": false, "group_name": false }
+    "editable": { "username": true, "avatar_color": true, "theme": true,
+                  "display_name": false, "email": false, "group_name": false }
   },
   "avatar_colors": ["#14161A", "#2F6BFF", "..."]
 } }
@@ -196,12 +159,12 @@
 
 | 字段 | 约束 | 违约结果 |
 |---|---|---|
-| `display_name` | 去空白后 1–32 字 | 422 `VALIDATION_ERROR` |
+| `username` | 1–32 位，可包含中文 / 字母 / 数字 / 下划线 / 点号（任意组合），全站唯一 | 422 / 409 `USERNAME_TAKEN` |
 | `avatar_color` | 必须在 `AVATAR_COLORS` 内 | 422 |
 | `theme` | `light` \| `dark` | 422 |
 
-返回更新后的 `data.user`。邮箱 / 用户名 / 分组是**只读**的：这是演示站，改邮箱会影响登录口径，
-所以 `editable` 明确给前端一个"为什么不能改"的依据，而不是让前端硬编码灰掉。
+返回更新后的 `data.user`。用户名是唯一身份，允许本人修改；`display_name` 不再单独维护，
+改名时自动与用户名保持一致。邮箱 / 分组仍为只读内部字段。
 
 ---
 
@@ -905,10 +868,10 @@ Body 有两种形态，前端按文件类型只给一个：
 | GET | `/api/admin/stats` | `admin:view` | G1 全量 KPI、健康度、队列、风险；参数 `window`（默认 `7d`） |
 | GET | `/api/admin/users` | `users:view` | G2 用户列表；参数 `filter`(`all\|user\|disabled\|admin`)、`q`、`page`、`per_page`(≤200，默认 20) |
 | GET | `/api/admin/users/{user_id}/detail` | `users:view` | 用户详情（配额、文件、会话） |
-| POST | `/api/admin/users` | `users:write` | 新建前台账号；体：`{username, email, display_name, password, quota_gb?, group_name?}`；`quota_gb` **1–1024 GB**（默认 20），用户名/邮箱重复 → **409** `USERNAME_TAKEN` / `EMAIL_TAKEN` |
+| POST | `/api/admin/users` | `users:write` | 新建前台账号；体：`{username, password, quota_gb?}`；用户名 1–32 位（中文/字母/数字/下划线/点号），`quota_gb` **1–1024 GB**（默认 20），用户名重复 → **409** `USERNAME_TAKEN` |
 | POST | `/api/admin/users/{user_id}` | `users:write` | 调配额 / 改状态；体：`{quota_gb?}` 或 `{status?}`。`quota_gb`：**1–1024 GB**（与建号同口径，缺失/非数字/超界一律 **422**，不会 500）；调整成功会同步 `user.quota_bytes` 与 `quota_usage.capacity_bytes` |
 | POST | `/api/admin/users/{user_id}/kick` | `users:write` | 踢下线（撤销全部会话），返回 `revoked` 数量 |
-| POST | `/api/admin/users/{user_id}/reset-password` | `users:write` | 重置密码，返回一次性 `temp_password` |
+| POST | `/api/admin/users/{user_id}/reset-password` | `users:write` | 重置密码，固定重置为 `12345678`，返回 `temp_password` |
 | GET | `/api/review` | `review:view` | G3 队列；参数 `queue`(`ip\|report\|machine\|appeal`)、`q`、`item` |
 | GET | `/api/review/{item_id}` | `review:view` | 单条详情（含 `position` / `total` / `reasons`） |
 | POST | `/api/review/{item_id}/decide` | `review:decide` | 单条决策：`{action, reason_code, note?}`，**理由码必填** |
@@ -985,7 +948,7 @@ Body 有两种形态，前端按文件类型只给一个：
 
 | 前端模块 | 覆盖接口 |
 |---|---|
-| `frontend/src/api/auth.js` | `/api/bootstrap`、`/api/auth/login`、`/api/auth/register`、`/api/auth/logout`、`/api/me`（GET/PATCH） |
+| `frontend/src/api/auth.js` | `/api/bootstrap`、`/api/auth/login`、`/api/auth/logout`、`/api/me`（GET/PATCH） |
 | `frontend/src/api/drive.js` | `/api/files*`（含 `/copy`）、`/api/folders`、`/api/files/{id}/preview`、`/api/files/{id}/raw` |
 | `frontend/src/api/notes.js` | `/api/notes*`、`/api/tags*`（9 个调用：`listNotes` / `noteDetail` / `createNote` / `saveNote` / `deleteNote` + `listTags` / `createTag` / `renameTag` / `deleteTag`） |
 | `frontend/src/api/spaces.js` | `/api/spaces*`（含 `leave` / `transfer` / `DELETE`）、`/api/shares*`（含 `PATCH` 改设置）、`/api/spaces/{id}/invites`、`/api/invites/{id}/status`、`/api/join/{code}` |

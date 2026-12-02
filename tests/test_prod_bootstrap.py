@@ -43,11 +43,8 @@ MB = 1024**2
 
 NEW_USER = {
     "username": "qa_newbie",
-    "email": "qa.newbie@example.com",
-    "display_name": "测试新账号",
     "password": "qa-strong-pass-2026",
     "quota_gb": 20,
-    "group_name": "设计共建",
 }
 
 
@@ -199,11 +196,10 @@ async def test_service_create_user_conflicts_are_409(dbsession):
 @pytest.mark.parametrize(
     ("field", "value", "expected"),
     (
-        ("username", "ab", "用户名"),
-        ("username", "带中文的名字", "用户名"),
+        ("username", "", "用户名"),
+        ("username", "bad-name!", "用户名"),
         ("username", "a" * 33, "用户名"),
         ("email", "not-an-email", "邮箱"),
-        ("display_name", "", "展示名称"),
         ("display_name", "名" * 65, "展示名称"),
         ("password", "short", "密码"),
         ("quota_gb", 0, "配额"),
@@ -251,7 +247,7 @@ async def test_empty_db_bootstrap_first_user_can_login(tmp_path):
             assert await _count(session, QuotaUsage) == 1
         async with maker() as session:
             result = await authsvc.authenticate(
-                session, email="first.admin@example.com", password="first-pass-2026"
+                session, username="first_admin", password="first-pass-2026"
             )
             assert result.ok is True, f"新账号登录失败：{result.message}"
             assert result.user is not None
@@ -274,8 +270,6 @@ async def test_admin_creates_user_via_api(auth_client):
     assert data["ok"] is True
     user = data["user"]
     assert user["username"] == NEW_USER["username"]
-    assert user["email"] == NEW_USER["email"]
-    assert user["display_name"] == NEW_USER["display_name"]
     assert user["status"] == "active"
     assert user["quota_gb"] == 20
     assert user["quota"]["used"] == 0
@@ -291,7 +285,7 @@ async def test_new_user_can_login_and_upload_counts_real_bytes(auth_client):
     admin = await auth_client(ADMIN_EMAIL)
     data_of(await admin.post("/api/admin/users", json=NEW_USER))
 
-    newbie = await auth_client(NEW_USER["email"], NEW_USER["password"])
+    newbie = await auth_client(NEW_USER["username"], NEW_USER["password"])
 
     listing = data_of(await newbie.get("/api/files"))
     assert listing["quota"]["used"] == 0
@@ -321,29 +315,20 @@ async def test_new_user_can_login_and_upload_counts_real_bytes(auth_client):
 
 
 async def test_create_user_conflicts_via_api_are_409(auth_client):
-    """重复用户名 / 邮箱 → 409 + 明确 code（前端据此在弹窗内提示）。"""
+    """重复用户名 → 409 + `USERNAME_TAKEN`（前端据此在弹窗内提示）。"""
     admin = await auth_client(ADMIN_EMAIL)
     data_of(await admin.post("/api/admin/users", json=NEW_USER))
 
-    duplicate_username = await admin.post(
-        "/api/admin/users", json={**NEW_USER, "email": "qa.other@example.com"}
-    )
+    duplicate_username = await admin.post("/api/admin/users", json=NEW_USER)
     assert duplicate_username.status_code == 409
     assert err_of(duplicate_username)["code"] == "USERNAME_TAKEN"
-
-    duplicate_email = await admin.post(
-        "/api/admin/users", json={**NEW_USER, "username": "qa_other_username"}
-    )
-    assert duplicate_email.status_code == 409
-    assert err_of(duplicate_email)["code"] == "EMAIL_TAKEN"
 
 
 @pytest.mark.parametrize(
     "override",
     (
-        {"username": "ab"},
-        {"email": "not-an-email"},
-        {"display_name": ""},
+        {"username": ""},
+        {"username": "bad-name!"},
         {"password": "short"},
         {"quota_gb": 0},
         {"quota_gb": 2048},
@@ -380,7 +365,7 @@ async def test_created_user_shows_up_in_admin_list(auth_client):
     assert row is not None, f"列表里找不到新建的账号：{listing['rows']}"
     assert row["quota"]["summary"] == "0 B / 20 GB · 0%"
     assert row["pct"] == 0
-    assert row["group_label"] == "设计共建"
+    assert row["group_label"] == "—"
     assert row["last_login_text"] == "从未登录"
 
 
@@ -602,7 +587,9 @@ async def test_bootstrap_admin_creates_superadmin_on_empty_db(tmp_path, monkeypa
         # 能登录，且拿到后台身份
         async with maker() as session:
             result = await authsvc.authenticate(
-                session, email=BOOTSTRAP_EMAIL, password=BOOTSTRAP_PASSWORD
+                session,
+                username=main_module._bootstrap_username(BOOTSTRAP_EMAIL),  # noqa: SLF001
+                password=BOOTSTRAP_PASSWORD,
             )
             assert result.ok is True, result.message
             assert result.user is not None
@@ -713,7 +700,7 @@ async def test_bootstrap_admin_end_to_end(tmp_path, monkeypatch):
         async with _client() as root:
             login = await root.post(
                 "/api/auth/login",
-                json={"email": BOOTSTRAP_EMAIL, "password": BOOTSTRAP_PASSWORD},
+                json={"username": "root", "password": BOOTSTRAP_PASSWORD},
             )
             payload = data_of(login)
             assert payload["admin"] is not None
@@ -725,8 +712,6 @@ async def test_bootstrap_admin_end_to_end(tmp_path, monkeypatch):
                     "/api/admin/users",
                     json={
                         "username": "real_user",
-                        "email": "real.user@example.com",
-                        "display_name": "第一个真实用户",
                         "password": "real-pass-2026",
                     },
                 )
@@ -737,7 +722,7 @@ async def test_bootstrap_admin_end_to_end(tmp_path, monkeypatch):
             data_of(
                 await newbie.post(
                     "/api/auth/login",
-                    json={"email": "real.user@example.com", "password": "real-pass-2026"},
+                    json={"username": "real_user", "password": "real-pass-2026"},
                 )
             )
             listing = data_of(await newbie.get("/api/files"))

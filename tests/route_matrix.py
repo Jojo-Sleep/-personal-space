@@ -42,7 +42,7 @@ API_ROUTES: tuple[tuple[str, str, tuple[int, int, int]], ...] = (
 )
 
 IDENTITIES = ("anonymous", "lin", "admin")
-EMAILS = {"lin": "lin@zhiyuan.dev", "admin": "admin@zhiyuan.dev"}
+USERNAMES = {"lin": "lin", "admin": "admin"}
 
 
 async def _prepare(tmp: Path):
@@ -60,14 +60,16 @@ async def _prepare(tmp: Path):
     return engine
 
 
-async def _login(email: str):
-    """登录并返回带 Cookie 的客户端（走 `/api/auth/login` JSON）。"""
+async def _login(username: str):
+    """登录并返回带 Cookie 的客户端（走 `/api/auth/login` JSON，只认用户名）。"""
     client = H._make_client()
     response = await client.post(
-        "/api/auth/login", json={"email": email, "password": H.DEMO_PASSWORD}
+        "/api/auth/login", json={"username": username, "password": H.DEMO_PASSWORD}
     )
-    assert response.status_code == 200, f"{email} 登录失败：{response.status_code}"
-    assert response.json()["data"]["ok"] is True, f"{email} 登录未通过：{response.text[:200]}"
+    assert response.status_code == 200, f"{username} 登录失败：{response.status_code}"
+    assert response.json()["data"]["ok"] is True, (
+        f"{username} 登录未通过：{response.text[:200]}"
+    )
     return client
 
 
@@ -75,8 +77,8 @@ async def main() -> None:
     """跑完整矩阵并打印两张 Markdown 表格。"""
     tmp = Path(tempfile.mkdtemp(prefix="zhispace-matrix-"))
     engine = await _prepare(tmp)
-    clients = {"anonymous": H._make_client(), "lin": await _login(EMAILS["lin"]),
-               "admin": await _login(EMAILS["admin"])}
+    clients = {"anonymous": H._make_client(), "lin": await _login(USERNAMES["lin"]),
+               "admin": await _login(USERNAMES["admin"])}
 
     try:
         # API 路由：按身份 200 / 401 / 403

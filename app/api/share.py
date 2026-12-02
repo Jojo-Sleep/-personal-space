@@ -18,7 +18,7 @@ from typing import Any
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Request, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -364,6 +364,35 @@ async def share_download(
         stream.chunks(),
         media_type=stream.mime,
         headers={"Content-Disposition": disposition, "Accept-Ranges": "bytes"},
+    )
+
+
+@router.get("/share/{code}/files/{node_id}/thumb")
+async def share_file_thumb(
+    code: str,
+    node_id: int,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """公开分享页的图片缩略图（预览 / 下载模式；投递箱不暴露文件）。"""
+    link = await sharesvc.resolve(db, code)
+    if link is None or link.mode == MODE_UPLOAD:
+        return json_err("NOT_FOUND", "链接不存在或已失效", 404)
+    if link.need_code and not _granted(request, link):
+        return json_err("FORBIDDEN", "请先输入提取码", 403)
+
+    node = await sharesvc.content_node(db, link, node_id)
+    if node is None:
+        return json_err("NOT_FOUND", "文件不存在", 404)
+
+    data, mime = await filesvc.open_thumbnail(db, node)
+    return Response(
+        content=data,
+        media_type=mime,
+        headers={
+            "Cache-Control": "public, max-age=3600",
+            "Content-Length": str(len(data)),
+        },
     )
 
 

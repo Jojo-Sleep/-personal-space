@@ -2,7 +2,7 @@
 /**
  * 个人资料弹窗。
  *
- * 可改：显示名 / 头像色 / 主题；**不可改**：邮箱、用户名、用户组（后端 `editable` 标记）。
+ * 可改：用户名 / 头像色 / 主题。用户名是唯一身份，支持中文、字母、数字、下划线。
  * 头像色只能从 8 个设计令牌色里选，避免自定义 HEX 把设计系统搞花。
  */
 import { ref, watch } from 'vue'
@@ -26,7 +26,26 @@ const toast = useToastStore()
 
 const loading = ref(false)
 const saving = ref(false)
-const form = ref({ display_name: '', email: '', username: '', group_name: '', avatar_color: '#14161A' })
+const form = ref({ username: '', avatar_color: '#14161A' })
+/** 与后端 `adminsvc.USERNAME_PATTERN` 同一条规则。 */
+const USERNAME_PATTERN = /^[A-Za-z0-9_.\u4e00-\u9fa5]{1,32}$/
+const USERNAME_HINT = '用户名需为 1–32 位，可包含中文、字母、数字、下划线、点号（可任意组合）'
+const usernameError = ref('')
+const usernameTouched = ref(false)
+
+/** 校验用户名，合法返回空串。 */
+function validateUsername(value) {
+  return USERNAME_PATTERN.test(String(value || '').trim()) ? '' : USERNAME_HINT
+}
+
+function onUsernameInput() {
+  if (usernameTouched.value) usernameError.value = validateUsername(form.value.username)
+}
+
+function onUsernameBlur() {
+  usernameTouched.value = true
+  usernameError.value = validateUsername(form.value.username)
+}
 const colors = ref([])
 
 /** 打开时拉一次最新资料（不信任 store 里的副本）。 */
@@ -35,12 +54,11 @@ async function load() {
   try {
     const data = await authApi.getMe()
     form.value = {
-      display_name: data.user.display_name,
-      email: data.user.email,
       username: data.user.username,
-      group_name: data.user.group_name || '',
       avatar_color: data.user.avatar_color,
     }
+    usernameError.value = ''
+    usernameTouched.value = false
     colors.value = data.avatar_colors || []
   } catch (error) {
     toast.error(error)
@@ -58,26 +76,31 @@ watch(
 
 /** 保存（只提交真正改过的字段）。 */
 async function submit() {
-  const name = form.value.display_name.trim()
-  if (!name || name.length > 32) {
-    toast.push({ message: '显示名需为 1–32 个字符', tone: 'warn' })
-    return
-  }
+  const name = form.value.username.trim()
+  usernameTouched.value = true
+  usernameError.value = validateUsername(name)
+  if (usernameError.value) return
+
   saving.value = true
   try {
     const data = await authApi.updateMe({
-      display_name: name,
+      username: name,
       avatar_color: form.value.avatar_color,
     })
     // 外壳上的头像与名字跟着变
     if (auth.user) {
+      auth.user.username = data.user.username
       auth.user.display_name = data.user.display_name
       auth.user.avatar_color = data.user.avatar_color
     }
     toast.success('资料已保存')
     emit('close')
   } catch (error) {
-    toast.error(error)
+    if (error.code === 'USERNAME_TAKEN') {
+      usernameError.value = error.message
+    } else {
+      toast.error(error)
+    }
   } finally {
     saving.value = false
   }
@@ -103,11 +126,20 @@ async function pickTheme(next) {
     @ok="submit"
   >
     <label class="field">
-      <span class="field__label">显示名</span>
+      <span class="field__label">用户名</span>
       <span class="field__row">
-        <input v-model="form.display_name" class="field__input" type="text" maxlength="32" />
+        <input
+          v-model="form.username"
+          class="field__input"
+          :class="{ 'field__input--invalid': usernameError }"
+          type="text"
+          maxlength="32"
+          @input="onUsernameInput"
+          @blur="onUsernameBlur"
+        />
       </span>
-      <span class="field__hint">头像上的首字取自这里</span>
+      <span v-if="usernameError" class="field__error" role="alert">{{ usernameError }}</span>
+      <span v-else class="field__hint">1–32 位，中文/字母/数字/下划线/点号可组合，全站唯一</span>
     </label>
 
     <div class="field">
@@ -125,14 +157,6 @@ async function pickTheme(next) {
         />
       </div>
     </div>
-
-    <label class="field">
-      <span class="field__label">登录邮箱</span>
-      <span class="field__row">
-        <input v-model="form.email" class="field__input" type="email" disabled />
-      </span>
-      <span class="field__hint">邮箱与用户名不可修改：前者要重新验证归属，后者被历史权限记录引用</span>
-    </label>
 
     <div class="field">
       <span class="field__label">主题</span>
@@ -156,11 +180,15 @@ async function pickTheme(next) {
       </div>
     </div>
 
-    <p v-if="form.group_name" class="meta">用户组：{{ form.group_name }}（由管理员维护）</p>
   </Modal>
 </template>
 
 <style scoped>
+.field__input--invalid {
+  border-color: #c0392b;
+  box-shadow: 0 0 0 1px rgba(192, 57, 43, 0.25);
+}
+
 .avatar-colors {
   display: flex;
   gap: 8px;

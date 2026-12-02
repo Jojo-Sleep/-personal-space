@@ -519,27 +519,31 @@ async def test_space_list_only_returns_my_spaces(auth_client):
 
 
 async def test_profile_update_whitelist(auth_client):
-    """个人资料：显示名 / 头像色 / 主题可改，非法头像色与超长显示名被拒。"""
+    """个人资料：用户名 / 头像色 / 主题可改，非法字符与非法头像色被拒。"""
     user = await auth_client(LIN_EMAIL)
 
     me = data_of(await user.get("/api/me"))
     assert me["user"]["username"] == "lin"
+    assert me["user"]["editable"]["username"] is True
     assert me["user"]["editable"]["email"] is False
     assert len(me["avatar_colors"]) == 8
 
     updated = data_of(
         await user.patch(
             "/api/me",
-            json={"display_name": "林知远·改", "avatar_color": "#3d8a5a", "theme": "dark"},
+            json={"username": "林知远_2", "avatar_color": "#3d8a5a", "theme": "dark"},
         )
     )
-    assert updated["user"]["display_name"] == "林知远·改"
+    assert updated["user"]["username"] == "林知远_2"
+    assert updated["user"]["display_name"] == "林知远_2"
     assert updated["user"]["avatar_color"] == "#3D8A5A"
     assert updated["user"]["theme"] == "dark"
 
     bad_color = await user.patch("/api/me", json={"avatar_color": "#123456"})
     assert bad_color.status_code == 422
-    too_long = await user.patch("/api/me", json={"display_name": "x" * 33})
+    bad_name = await user.patch("/api/me", json={"username": "bad name!"})
+    assert bad_name.status_code == 422
+    too_long = await user.patch("/api/me", json={"username": "x" * 33})
     assert too_long.status_code == 422
 
 
@@ -596,7 +600,7 @@ async def test_admin_user_detail_api(auth_client):
 
     data = data_of(await admin.get("/api/admin/users/1/detail"))
 
-    assert data["display_name"] == "林知远"
+    assert data["username"] == "lin"
     assert data["quota_text"].startswith("12.4 GB / 20 GB")
     assert len(data["files"]) <= 5
     assert isinstance(data["logins"], list)

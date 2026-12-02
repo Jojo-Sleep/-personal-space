@@ -332,7 +332,15 @@ onUnmounted(() => {
     <div v-if="items.length" class="share-grid">
       <article v-for="item in items" :key="item.id" class="share-item">
         <div class="share-item__thumb" :class="`share-item__thumb--${item.icon}`">
-          <Icon :name="item.icon" :size="26" />
+          <img
+            v-if="item.icon === 'image' && !item.thumbFailed"
+            class="share-item__img"
+            :src="shareApi.thumbUrl(code, item.id)"
+            :alt="item.name"
+            loading="lazy"
+            @error="item.thumbFailed = true"
+          />
+          <Icon v-else :name="item.icon" :size="26" />
         </div>
         <p class="share-item__name truncate">{{ item.name }}</p>
         <p class="share-item__meta mono">{{ item.size_text }}</p>

@@ -11,7 +11,7 @@
  *
  * 页头「新建用户」打开表单弹窗（`POST /api/admin/users`）：关闭演示种子
  * （`PS_SEED_DEMO_DATA=false`）的生产空库里，这是唯一的建号入口。
- * 校验以**后端为准**：重复用户名/邮箱回 409、字段不合法回 422，
+ * 校验以**后端为准**：重复用户名回 409、字段不合法回 422，
  * 这里只做一次"别让用户白等一趟网络"的粗筛，错误统一显示在弹窗内的 `.field__error`。
  */
 import { computed, onMounted, ref, watch } from 'vue'
@@ -60,25 +60,38 @@ const resetResult = ref('')
 
 /** 新建用户弹窗：表单状态与错误提示（错误只显示在弹窗内，不弹 toast）。 */
 const create = ref({ open: false, saving: false, error: '' })
+/** 用户名字段级校验：失焦或提交后显示，输入时实时更新。 */
+const usernameError = ref('')
+const usernameTouched = ref(false)
+
+/** 校验用户名，合法返回空串。 */
+function validateUsername(value) {
+  return USERNAME_PATTERN.test(String(value || '').trim()) ? '' : USERNAME_HINT
+}
+
+function onUsernameInput() {
+  if (usernameTouched.value) usernameError.value = validateUsername(form.value.username)
+}
+
+function onUsernameBlur() {
+  usernameTouched.value = true
+  usernameError.value = validateUsername(form.value.username)
+}
 
 /** 新建用户表单初值：配额 20 GB 与 `User.quota_bytes` 的默认值一致。 */
 function emptyForm() {
   return {
     username: '',
-    email: '',
-    display_name: '',
     password: '',
     quota_gb: 20,
-    group_name: '',
   }
 }
 
 const form = ref(emptyForm())
 
-/** 与后端 `adminsvc.USERNAME_PATTERN` 同一条规则（3–32 位字母 / 数字 / 下划线）。 */
-const USERNAME_PATTERN = /^[A-Za-z0-9_]{3,32}$/
-/** 与后端 `adminsvc.EMAIL_PATTERN` 同一条规则。 */
-const EMAIL_PATTERN = /^[^@\s]+@[^@\s]+\.[^@\s]+$/
+/** 与后端 `adminsvc.USERNAME_PATTERN` 同一条规则：中文 / 字母 / 数字 / 下划线 / 点号。 */
+const USERNAME_PATTERN = /^[A-Za-z0-9_.\u4e00-\u9fa5]{1,32}$/
+const USERNAME_HINT = '用户名需为 1–32 位，可包含中文、字母、数字、下划线、点号（可任意组合）'
 const PASSWORD_MIN_LENGTH = 8
 const QUOTA_MIN_GB = 1
 const QUOTA_MAX_GB = 1024
@@ -144,6 +157,8 @@ function adjustDefaultQuota() {
 function openCreateUser() {
   if (!auth.canWrite) return
   form.value = emptyForm()
+  usernameError.value = ''
+  usernameTouched.value = false
   create.value = { open: true, saving: false, error: '' }
 }
 
@@ -163,20 +178,18 @@ function closeCreateUser() {
 async function submitCreateUser() {
   if (!auth.canWrite || create.value.saving) return
   const username = form.value.username.trim()
-  const email = form.value.email.trim()
-  const displayName = form.value.display_name.trim()
   const password = String(form.value.password || '')
-  const groupName = form.value.group_name.trim()
   const quotaGb = Number(form.value.quota_gb)
 
+  usernameTouched.value = true
+  usernameError.value = validateUsername(username)
+  if (usernameError.value) {
+    create.value = { ...create.value, error: '' }
+    return
+  }
+
   let problem = ''
-  if (!USERNAME_PATTERN.test(username)) {
-    problem = '用户名需为 3–32 位字母、数字或下划线'
-  } else if (!EMAIL_PATTERN.test(email)) {
-    problem = '邮箱格式不正确'
-  } else if (!displayName || displayName.length > 64) {
-    problem = '请填写 1–64 字的展示名称'
-  } else if (password.length < PASSWORD_MIN_LENGTH) {
+  if (password.length < PASSWORD_MIN_LENGTH) {
     problem = `密码至少 ${PASSWORD_MIN_LENGTH} 位`
   } else if (!Number.isFinite(quotaGb) || quotaGb < QUOTA_MIN_GB || quotaGb > QUOTA_MAX_GB) {
     problem = `配额需在 ${QUOTA_MIN_GB}–${QUOTA_MAX_GB} GB 之间`
@@ -190,17 +203,19 @@ async function submitCreateUser() {
   try {
     const result = await adminApi.createUser({
       username,
-      email,
-      display_name: displayName,
       password,
       quota_gb: quotaGb,
-      group_name: groupName,
     })
-    toast.success(`账号「${result.user.display_name}」已创建，初始配额 0 B / ${result.user.quota_gb} GB`)
+    toast.success(`账号「${result.user.username}」已创建，初始配额 0 B / ${result.user.quota_gb} GB`)
     create.value = { open: false, saving: false, error: '' }
     await load()
   } catch (error) {
-    create.value = { ...create.value, saving: false, error: error.message || '创建失败，请稍后重试' }
+    if (error.code === 'USERNAME_TAKEN') {
+      usernameError.value = error.message
+      create.value = { ...create.value, saving: false, error: '' }
+    } else {
+      create.value = { ...create.value, saving: false, error: error.message || '创建失败，请稍后重试' }
+    }
   }
 }
 
@@ -275,7 +290,7 @@ async function resetPassword() {
   try {
     const result = await adminApi.resetPassword(detail.value.userId)
     resetResult.value = result.temp_password
-    toast.success('已生成一次性临时密码')
+    toast.success('密码已重置为 12345678')
   } catch (error) {
     toast.error(error)
   }
@@ -302,7 +317,7 @@ onMounted(() => {
             v-model="keyword"
             class="input admin-search__input"
             type="search"
-            placeholder="搜索用户名或邮箱"
+            placeholder="搜索用户名"
           />
         </form>
         <button
@@ -344,7 +359,6 @@ onMounted(() => {
             <tr>
               <th>用户</th>
               <th class="admin-col-quota">配额使用</th>
-              <th class="admin-col-group">所属组</th>
               <th class="admin-col-status">状态</th>
               <th class="admin-col-login">最后登录</th>
               <th class="admin-col-actions"></th>
@@ -362,21 +376,17 @@ onMounted(() => {
             >
               <td>
                 <span class="member-cell">
-                  <Avatar :name="row.display_name" :color="row.avatar_color" :size="28" />
+                  <Avatar :name="row.username" :color="row.avatar_color" :size="28" />
                   <span class="member-cell__text">
-                    <span class="member-cell__name">{{ row.display_name }}</span>
-                    <span class="member-cell__mail mono">{{ row.email }}</span>
+                    <span class="member-cell__name">{{ row.username }}</span>
                   </span>
                 </span>
               </td>
               <td class="admin-col-quota">
-                <ProgressBar :value="row.pct" :level="row.level" :label="`${row.display_name} 配额`" />
+                <ProgressBar :value="row.pct" :level="row.level" :label="`${row.username} 配额`" />
                 <span class="admin-quota-text mono" :class="{ 'admin-quota-text--warn': row.pct >= 90 }">
                   {{ row.quota.summary }}
                 </span>
-              </td>
-              <td class="admin-col-group" :class="{ 'admin-group--warn': row.group_warn }">
-                {{ row.group_label }}
               </td>
               <td class="admin-col-status">
                 <Badge v-if="row.disabled" text="已禁用" tone="muted" />
@@ -388,7 +398,7 @@ onMounted(() => {
                 <button
                   type="button"
                   class="btn btn--quiet btn--icon btn--sm"
-                  :aria-label="`${row.display_name} 更多操作`"
+                  :aria-label="`${row.username} 更多操作`"
                   @click="openUser(row)"
                 >
                   <Icon name="more" :size="16" />
@@ -396,7 +406,7 @@ onMounted(() => {
               </td>
             </tr>
             <tr v-if="!data.rows.length">
-              <td colspan="6">
+              <td colspan="5">
                 <p class="meta">没有匹配该条件的用户</p>
               </td>
             </tr>
@@ -438,42 +448,17 @@ onMounted(() => {
           <input
             v-model="form.username"
             class="field__input"
+            :class="{ 'field__input--invalid': usernameError }"
             type="text"
             maxlength="32"
             autocomplete="off"
-            placeholder="3–32 位字母、数字或下划线"
+            placeholder="1–32 位，中文/字母/数字/下划线/点号可组合"
+            @input="onUsernameInput"
+            @blur="onUsernameBlur"
           />
         </span>
-        <span class="field__hint">用于登录，建好后不可修改</span>
-      </label>
-
-      <label class="field">
-        <span class="field__label">邮箱</span>
-        <span class="field__row">
-          <input
-            v-model="form.email"
-            class="field__input"
-            type="email"
-            maxlength="160"
-            autocomplete="off"
-            placeholder="name@example.com"
-          />
-        </span>
-        <span class="field__hint">登录账号，全站唯一</span>
-      </label>
-
-      <label class="field">
-        <span class="field__label">展示名称</span>
-        <span class="field__row">
-          <input
-            v-model="form.display_name"
-            class="field__input"
-            type="text"
-            maxlength="64"
-            autocomplete="off"
-            placeholder="例如：设计组 · 林知远"
-          />
-        </span>
+        <span v-if="usernameError" class="field__error" role="alert">{{ usernameError }}</span>
+        <span v-else class="field__hint">用于登录，全站唯一；创建后用户可自行修改</span>
       </label>
 
       <label class="field">
@@ -506,34 +491,18 @@ onMounted(() => {
         <span class="field__hint">1–1024 GB，新账号初始用量 0 B</span>
       </label>
 
-      <label class="field">
-        <span class="field__label">所属组（可选）</span>
-        <span class="field__row">
-          <input
-            v-model="form.group_name"
-            class="field__input"
-            type="text"
-            maxlength="64"
-            autocomplete="off"
-            placeholder="例如：设计共建"
-          />
-        </span>
-      </label>
-
       <p v-if="create.error" class="field__error" role="alert">{{ create.error }}</p>
     </Modal>
 
     <Modal
       :open="detail.open"
-      :title="detail.user ? detail.user.display_name : '账号详情'"
+      :title="detail.user ? detail.user.username : '账号详情'"
       ok-label=""
       @close="detail.open = false"
     >
       <p v-if="detail.loading" class="meta">加载中…</p>
       <template v-else-if="detail.user">
-        <p class="meta">
-          {{ detail.user.email }} · {{ detail.user.group }} · {{ detail.user.status_label }}
-        </p>
+        <p class="meta">{{ detail.user.username }} · {{ detail.user.status_label }}</p>
         <p class="meta">配额：{{ detail.user.quota_text }}</p>
 
         <div class="field">
@@ -544,7 +513,7 @@ onMounted(() => {
         </div>
 
         <p v-if="resetResult" class="inline-alert">
-          临时密码：<span class="mono">{{ resetResult }}</span>（仅显示一次）
+          重置后的密码：<span class="mono">{{ resetResult }}</span>
         </p>
 
         <div v-if="detail.user.logins && detail.user.logins.length">
@@ -555,7 +524,7 @@ onMounted(() => {
               :key="index"
               class="meta mono"
             >
-              {{ login.time }} · {{ login.email }} · {{ login.success ? '成功' : '失败' }}
+              {{ login.time }} · {{ login.account }} · {{ login.success ? '成功' : '失败' }}
             </li>
           </ul>
         </div>
@@ -591,3 +560,10 @@ onMounted(() => {
     </Modal>
   </div>
 </template>
+
+<style scoped>
+.field__input--invalid {
+  border-color: #c0392b;
+  box-shadow: 0 0 0 1px rgba(192, 57, 43, 0.25);
+}
+</style>

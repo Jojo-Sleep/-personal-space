@@ -431,10 +431,10 @@ async def browse_items(db: AsyncSession, link: ShareLink) -> list[filesvc.ItemVi
         else:
             nodes = [node]
     elif link.space_id:
-        root = await filesvc.space_root(db, link.space_id)
-        if root is None:
-            return []
-        nodes = await filesvc.list_dir(db, root.owner_type, root.owner_id, root.id)
+        # 空间没有显式根目录节点：顶层文件/文件夹的 parent_id 就是 None。
+        # 不能拿 space_root()（它优先返回第一个目录，没有目录时会返回第一个文件）
+        # 当成目录去列子节点，否则「文件都在根下」的空间会被误判为空。
+        nodes = await filesvc.list_dir(db, OWNER_SPACE, link.space_id, None)
     else:
         nodes = []
     counts_map = await filesvc.child_counts(db, [n.id for n in nodes if n.is_dir])

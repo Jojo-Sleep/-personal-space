@@ -12,7 +12,6 @@ import { useRoute, useRouter } from 'vue-router'
 
 import Icon from '@/components/Icon.vue'
 import AppLogo from '@/components/AppLogo.vue'
-import RegisterModal from '@/components/RegisterModal.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
 
@@ -21,7 +20,7 @@ const router = useRouter()
 const auth = useAuthStore()
 const ui = useUiStore()
 
-const email = ref('')
+const username = ref('')
 const password = ref('')
 const remember = ref(false)
 const showPassword = ref(false)
@@ -29,13 +28,14 @@ const submitting = ref(false)
 const errorText = ref('')
 const remaining = ref(0)
 const lockSeconds = ref(0)
-/** 「免费注册」弹窗（已换成真实注册流程，不再是占位说明层）。 */
-const registerOpen = ref(false)
 
 let lockTimer = null
 
 const brand = computed(() => auth.brand)
-const demoHint = computed(() => `演示账号：lin@zhiyuan.dev / ${brand.value.demo_password}`)
+/** 仅演示模式展示演示账号；生产空库没有演示账号，显示出来只会误导。 */
+const demoHint = computed(() =>
+  brand.value.demo_mode ? `演示账号：lin / ${brand.value.demo_password}` : '',
+)
 const nextTarget = computed(() => (typeof route.query.next === 'string' ? route.query.next : ''))
 const locking = computed(() => lockSeconds.value > 0)
 
@@ -54,21 +54,21 @@ function startLock(seconds) {
 async function onSubmit() {
   if (submitting.value || locking.value) return
   errorText.value = ''
-  if (!email.value.trim() || !password.value) {
-    errorText.value = '请填写邮箱与密码'
+  if (!username.value.trim() || !password.value) {
+    errorText.value = '请填写用户名与密码'
     return
   }
 
   submitting.value = true
   try {
     const data = await auth.login({
-      email: email.value.trim(),
+      username: username.value.trim(),
       password: password.value,
       remember: remember.value,
       next: nextTarget.value,
     })
     if (!data || !data.ok) {
-      errorText.value = (data && data.message) || '邮箱或密码不正确'
+      errorText.value = (data && data.message) || '用户名或密码不正确'
       remaining.value = (data && data.remaining) || 0
       if (data && data.requires_captcha) startLock(data.lock_seconds || 60)
       return
@@ -135,13 +135,6 @@ onBeforeUnmount(() => {
       <div class="login-form">
         <header class="login-form__head">
           <h2 class="login-form__title">登录</h2>
-          <button
-            type="button"
-            class="login-form__register"
-            @click="registerOpen = true"
-          >
-            还没有账号？免费注册
-          </button>
         </header>
 
         <div v-if="errorText" class="flash-bar flash-bar--warn login-alert" role="alert">
@@ -153,21 +146,20 @@ onBeforeUnmount(() => {
 
         <form class="login-fields" novalidate @submit.prevent="onSubmit">
           <label class="field">
-            <span class="field__label">邮箱或登录名</span>
+            <span class="field__label">用户名</span>
             <span class="field__row">
-              <Icon name="mail" :size="16" />
+              <Icon name="users" :size="16" />
               <input
-                v-model="email"
+                v-model="username"
                 class="field__input"
                 type="text"
-                name="email"
-                placeholder="you@example.com"
+                name="username"
+                placeholder="请输入用户名"
                 autocomplete="username"
-                inputmode="email"
                 required
               />
             </span>
-            <span class="field__hint">{{ demoHint }}</span>
+            <span v-if="demoHint" class="field__hint">{{ demoHint }}</span>
           </label>
 
           <label class="field" :class="{ 'field--error': Boolean(errorText) }">
@@ -230,7 +222,5 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </section>
-
-    <RegisterModal :open="registerOpen" @close="registerOpen = false" />
   </div>
 </template>

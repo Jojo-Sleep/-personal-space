@@ -89,6 +89,36 @@ async function create() {
 }
 
 /**
+ * 写系统剪贴板：优先 Clipboard API，非安全上下文（HTTP）下回落到 execCommand。
+ * @param {string} text 要复制的文本
+ * @returns {Promise<boolean>} 是否成功
+ */
+async function writeClipboard(text) {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text)
+      return true
+    } catch (error) {
+      // HTTP 或权限被拒，继续走兼容方案
+    }
+  }
+  try {
+    const helper = document.createElement('textarea')
+    helper.value = text
+    helper.setAttribute('readonly', '')
+    helper.style.position = 'fixed'
+    helper.style.opacity = '0'
+    document.body.appendChild(helper)
+    helper.select()
+    const ok = document.execCommand('copy')
+    document.body.removeChild(helper)
+    return ok
+  } catch (error) {
+    return false
+  }
+}
+
+/**
  * 复制**邀请码本身**（不是 `/join/<code>` 链接）。
  *
  * 只复制码：对方在「加入空间」里粘贴即可，链形态既长又容易被聊天软件截断；
@@ -97,10 +127,9 @@ async function create() {
  */
 async function copy(invite) {
   const code = invite.code
-  try {
-    await navigator.clipboard.writeText(code)
+  if (await writeClipboard(code)) {
     toast.success(`邀请码已复制：${code}`)
-  } catch (error) {
+  } else {
     toast.push({ message: `复制失败，请手动复制邀请码：${code}`, tone: 'warn' })
   }
 }

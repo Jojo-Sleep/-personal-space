@@ -215,10 +215,25 @@ class LiveServer:
         )
 
 
+def _login_username(server: LiveServer, identifier: str) -> str:
+    """登录只认用户名；传邮箱时从库里换成 username（沿用按邮箱写的老用例）。"""
+    if "@" not in identifier:
+        return identifier
+    rows = _query(
+        server.db_path,
+        "SELECT username FROM user WHERE lower(email) = lower(?)",
+        (identifier,),
+    )
+    return rows[0]["username"] if rows else identifier
+
+
 def _login(server: LiveServer, email: str, password: str) -> httpx.Client:
     """登录并返回带 Cookie 的客户端（登录失败直接抛断言）。"""
+    username = _login_username(server, email)
     client = server.client()
-    response = client.post("/api/auth/login", json={"email": email, "password": password})
+    response = client.post(
+        "/api/auth/login", json={"username": username, "password": password}
+    )
     payload = response.json()
     assert payload.get("code") == "OK", f"{email} 登录失败：{payload}"
     assert payload["data"]["ok"] is True, f"{email} 登录未通过：{payload['data']}"
@@ -228,8 +243,11 @@ def _login(server: LiveServer, email: str, password: str) -> httpx.Client:
 
 def _login_fails(server: LiveServer, email: str, password: str) -> dict:
     """尝试登录并返回失败载荷（断言"登不进去"）。"""
+    username = _login_username(server, email)
     with server.client() as client:
-        response = client.post("/api/auth/login", json={"email": email, "password": password})
+        response = client.post(
+            "/api/auth/login", json={"username": username, "password": password}
+        )
     payload = response.json()
     assert payload.get("code") != "OK" or payload["data"]["ok"] is False, (
         f"{email} 本不该登录成功，却成功了：{payload}"
@@ -396,7 +414,7 @@ def test_bootstrap_admin_is_idempotent_across_three_real_restarts(tmp_path: Path
             login_payload = data_of(
                 root.post(
                     "/api/auth/login",
-                    json={"email": BOOTSTRAP_EMAIL, "password": BOOTSTRAP_PASSWORD},
+                    json={"username": "root", "password": BOOTSTRAP_PASSWORD},
                 )
             )
             assert login_payload["admin"] is not None, "首启超管登录后没有后台身份"
@@ -560,7 +578,7 @@ def test_quota_starts_at_zero_and_tracks_exact_bytes(tmp_path: Path) -> None:
             assert created_user["quota"]["summary"] == "0 B / 20 GB · 0%", created_user["quota"]
             user_id = created_user["id"]
 
-        with closing(_login(server, REAL_USER["email"], REAL_USER["password"])) as user:
+        with closing(_login(server, REAL_USER["username"], REAL_USER["password"])) as user:
             # ---- 第一步：0 B / 20 GB ----
             listing = data_of(user.get("/api/files"))
             quota = listing["quota"]
@@ -681,7 +699,7 @@ def test_upload_beyond_one_gb_quota_is_rejected(tmp_path: Path) -> None:
         # 只能在这里改）。服务是独立进程、每次请求都重读账本，改完立刻生效。
         _set_capacity(server.db_path, user_id, capacity)
 
-        with closing(_login(server, REAL_USER["email"], REAL_USER["password"])) as user:
+        with closing(_login(server, REAL_USER["username"], REAL_USER["password"])) as user:
             # 先确认压缩真的生效了，别在 1 GB 上跑完再说"测试通过了"
             assert data_of(user.get("/api/files"))["quota"]["cap"] == capacity
 
@@ -789,13 +807,6 @@ def test_create_user_validation_matrix(tmp_path: Path) -> None:
             assert duplicate_username.status_code == 409, duplicate_username.text[:300]
             assert err_of(duplicate_username)["code"] == "USERNAME_TAKEN"
 
-            # ---- 409：邮箱重复（另一条独立分支）----
-            duplicate_email = admin.post(
-                "/api/admin/users", json={**base, "username": "qa_other_name"}
-            )
-            assert duplicate_email.status_code == 409, duplicate_email.text[:300]
-            assert err_of(duplicate_email)["code"] == "EMAIL_TAKEN"
-
             # ---- 409：大小写不敏感唯一（先 Bob 再 bob）----
             data_of(
                 admin.post(
@@ -810,23 +821,14 @@ def test_create_user_validation_matrix(tmp_path: Path) -> None:
             assert lower_bob.status_code == 409, "`bob` 与 `Bob` 应视为同一个用户名"
             assert err_of(lower_bob)["code"] == "USERNAME_TAKEN"
 
-            upper_email = admin.post(
-                "/api/admin/users",
-                json={**base, "username": "bob_2", "email": "BOB@Example.com"},
-            )
-            assert upper_email.status_code == 409, "邮箱唯一性应大小写不敏感"
-            assert err_of(upper_email)["code"] == "EMAIL_TAKEN"
-
             # ---- 422：字段不合法 ----
             invalid_cases = (
                 ({"password": "1234567"}, "密码 7 位"),
-                ({"username": "ab"}, "用户名过短"),
-                ({"username": "张三同学"}, "用户名含非法字符"),
+                ({"username": ""}, "用户名为空"),
+                ({"username": "bad-name!"}, "用户名含非法符号"),
                 ({"username": "a" * 33}, "用户名过长"),
-                ({"email": "not-an-email"}, "邮箱格式"),
                 ({"quota_gb": 0}, "配额下界"),
                 ({"quota_gb": 1025}, "配额上界"),
-                ({"display_name": ""}, "展示名为空"),
             )
             for override, label in invalid_cases:
                 response = admin.post(
@@ -1203,11 +1205,8 @@ def test_browser_admin_creates_user_with_zero_quota(live_site, cdp_browser) -> N
                 % json.dumps(
                     [
                         BROWSER_USER["username"],
-                        BROWSER_USER["email"],
-                        BROWSER_USER["display_name"],
                         BROWSER_USER["password"],
                         str(BROWSER_USER["quota_gb"]),
-                        "浏览器验收",
                     ],
                     ensure_ascii=False,
                 )
@@ -1251,7 +1250,7 @@ def test_browser_admin_creates_user_with_zero_quota(live_site, cdp_browser) -> N
 
     assert state["open"]["clicked"] == "ok", f"页头没有可点的「新建用户」：{state}"
     assert state["open"]["opened"] is True, "点「新建用户」后没有出现弹窗"
-    assert state.get("filled", {}).get("count") == 6, f"弹窗字段数不对：{state.get('filled')}"
+    assert state.get("filled", {}).get("count") == 3, f"弹窗字段数不对：{state.get('filled')}"
     assert state.get("submitted") == "ok", "弹窗里没有可点的「创建」按钮"
     assert state.get("closed") is True, f"提交后弹窗没关闭：{state.get('error_text')!r}"
     assert state.get("error_text", "") == "", f"表单报错：{state.get('error_text')}"
@@ -1259,8 +1258,7 @@ def test_browser_admin_creates_user_with_zero_quota(live_site, cdp_browser) -> N
     rows = state.get("rows", [])
     assert rows, "搜索列表里没有出现新建的账号"
     row_text = rows[0]
-    assert BROWSER_USER["display_name"] in row_text
-    assert BROWSER_USER["email"] in row_text
+    assert BROWSER_USER["username"] in row_text
     assert "0 B / 20 GB" in row_text, f"新账号的配额列不是 0 B / 20 GB：{row_text}"
     assert "12.4" not in row_text, f"新账号显示出了假基线：{row_text}"
     assert state.get("errors") == [], f"页面有前端错误：{state.get('errors')}"

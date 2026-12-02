@@ -29,7 +29,11 @@ PER_PAGE = 20
 PAUSE_TEXT = "已满 · 已暂停上传"
 
 # ---- 新建账号的校验边界（与 `app/api/admin.py:POST /admin/users` 的契约一致）----
-USERNAME_PATTERN = re.compile(r"^[A-Za-z0-9_]{3,32}$")
+# 用户名是唯一身份：中文 / 英文字母 / 数字 / 下划线 / 点号，1–32 位，不允许其他符号。
+USERNAME_PATTERN = re.compile(r"^[A-Za-z0-9_.\u4e00-\u9fa5]{1,32}$")
+USERNAME_HINT = "用户名需为 1–32 位，可包含中文、字母、数字、下划线、点号（可任意组合）"
+# 管理端「重置密码」统一重置为该密码（演示环境约定）。
+RESET_PASSWORD = "12345678"
 EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 PASSWORD_MIN_LENGTH = 8
 DISPLAY_NAME_MAX_LENGTH = 64
@@ -233,28 +237,28 @@ async def create_user(
     db: AsyncSession,
     *,
     username: Any,
-    email: Any,
-    display_name: Any,
     password: Any,
     quota_gb: Any = DEFAULT_NEW_USER_QUOTA_GB,
+    email: Any = None,
+    display_name: Any = None,
     group_name: Any = None,
     commit: bool = True,
 ) -> UserRow:
     """新建前台账号，并**同步建好配额账本行**。
 
-    为什么账本行必须在这里建（而不是等首次访问时 `reconcile()` 兜底）：
-    `quota_usage` 是「容量上限」的唯一载体（`capacity_bytes`），而
-    `PS_SEED_DEMO_DATA=false` 的生产库里一行账本都没有。提前建一行
-    `used=0 / trash=0 / capacity=user.quota_bytes`，新账号首次登录就能看到
-    「0 B / 20 GB」，上传后由 `quotasvc.add()` 在真实字节上累加。
+    账号身份只有用户名：邮箱 / 展示名 / 所属组都不再由用户填写。
+    `email` 与 `display_name` 保留为内部字段（数据库历史列），缺省时自动生成：
+    - `display_name` 直接取用户名；
+    - `email` 写成 `user-<随机串>@local` 占位，仅满足历史唯一约束，不对外展示。
+    `PS_BOOTSTRAP_ADMIN_EMAIL` 仍可用于首启管理员，因此保留显式传入能力。
 
     Args:
-        username: 登录名，3–32 位字母 / 数字 / 下划线（大小写不敏感唯一）。
-        email: 邮箱，格式校验 + 大小写不敏感唯一。
-        display_name: 展示名，1–64 字符。
+        username: 登录名，1–32 位中文 / 字母 / 数字 / 下划线 / 点号（大小写不敏感唯一）。
         password: 明文密码，至少 8 位（落库为 argon2id 哈希）。
         quota_gb: 配额上限（GB），1–1024，缺省 20。
-        group_name: 所属组，可空（列表「所属组」列显示 `—`）。
+        email: 仅内部使用，缺省自动生成占位邮箱。
+        display_name: 仅内部使用，缺省与用户名一致。
+        group_name: 仅内部使用，缺省为空。
         commit: 是否在返回前提交。`False` 便于调用方把「建账号 + 建后台身份 +
             写审计」放进同一个事务（首启 bootstrap 就是这样用的）。
 
@@ -263,24 +267,13 @@ async def create_user(
 
     Raises:
         ValidationError: 入参不合法（HTTP 422）。
-        AppError: 用户名 / 邮箱已被占用（HTTP 409，code 分别为
-            `USERNAME_TAKEN` / `EMAIL_TAKEN`）。用 409 而不是 500，
-            前端才能在弹窗里就地提示改成别的名字。
+        AppError: 用户名已被占用（HTTP 409 `USERNAME_TAKEN`）。
     """
     clean_username = _text(username)
-    clean_email = _text(email)
-    clean_display = _text(display_name)
-    clean_group = _text(group_name) or None
     raw_password = "" if password is None else str(password)
 
     if not USERNAME_PATTERN.match(clean_username):
-        raise ValidationError("用户名需为 3–32 位字母、数字或下划线")
-    if not EMAIL_PATTERN.match(clean_email):
-        raise ValidationError("邮箱格式不正确")
-    if not clean_display:
-        raise ValidationError("请填写展示名称")
-    if len(clean_display) > DISPLAY_NAME_MAX_LENGTH:
-        raise ValidationError(f"展示名称最多 {DISPLAY_NAME_MAX_LENGTH} 个字符")
+        raise ValidationError(USERNAME_HINT)
     if len(raw_password) < PASSWORD_MIN_LENGTH:
         raise ValidationError(f"密码至少 {PASSWORD_MIN_LENGTH} 位")
     capacity = _parse_quota_gb(quota_gb)
@@ -292,11 +285,23 @@ async def create_user(
     )
     if taken_username.scalar_one_or_none() is not None:
         raise AppError("USERNAME_TAKEN", f"用户名「{clean_username}」已被占用", 409)
-    taken_email = await db.execute(
-        select(User.id).where(func.lower(User.email) == clean_email.lower())
-    )
-    if taken_email.scalar_one_or_none() is not None:
-        raise AppError("EMAIL_TAKEN", f"邮箱「{clean_email}」已被注册", 409)
+
+    clean_email = _text(email)
+    if clean_email:
+        if not EMAIL_PATTERN.match(clean_email):
+            raise ValidationError("邮箱格式不正确")
+        taken_email = await db.execute(
+            select(User.id).where(func.lower(User.email) == clean_email.lower())
+        )
+        if taken_email.scalar_one_or_none() is not None:
+            raise AppError("EMAIL_TAKEN", f"邮箱「{clean_email}」已被注册", 409)
+    else:
+        clean_email = f"user-{secrets.token_hex(8)}@local"
+
+    clean_display = _text(display_name) or clean_username
+    if len(clean_display) > DISPLAY_NAME_MAX_LENGTH:
+        raise ValidationError(f"展示名称最多 {DISPLAY_NAME_MAX_LENGTH} 个字符")
+    clean_group = _text(group_name) or None
 
     user = User(
         username=clean_username,
@@ -361,13 +366,12 @@ async def set_status(db: AsyncSession, user_id: int, status: str) -> UserRow:
 
 
 async def reset_password(db: AsyncSession, user_id: int) -> str:
-    """重置为随机临时密码并返回明文（演示版直接展示一次）。"""
+    """重置为固定密码 12345678 并返回明文（演示版直接展示）。"""
     user = await get_user(db, user_id)
-    temp = f"tmp-{secrets.token_urlsafe(6)}"
-    user.password_hash = await anyio.to_thread.run_sync(hash_password, temp)
+    user.password_hash = await anyio.to_thread.run_sync(hash_password, RESET_PASSWORD)
     await db.flush()
     await db.commit()
-    return temp
+    return RESET_PASSWORD
 
 
 async def top_files(db: AsyncSession, user_id: int, limit: int = 5) -> list[dict[str, Any]]:

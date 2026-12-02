@@ -8,18 +8,19 @@ services:
     container_name: zhiyuan-api
     ports:
       # 宿主 8010 → 容器 8000（容器内 uvicorn 固定 8000，只改左边）
-      - "8010:8000"
+      - "127.0.0.1:8010:8000"
     environment:
-      # 生产必须替换：改完所有旧会话失效（`python -c "import secrets;print(secrets.token_urlsafe(32))"`）
-      PS_SECRET_KEY: "demo-only-insecure-secret-key-change-me"
-      PS_DEMO_MODE: "true"
+      # 生产必须替换：真实值放服务器本地 .env（已 gitignore），不要写进仓库
+      # 生成：`python -c "import secrets;print(secrets.token_urlsafe(32))"`
+      PS_SECRET_KEY: "${PS_SECRET_KEY:-demo-only-insecure-secret-key-change-me}"
+      PS_DEMO_MODE: "false"
       PS_DEMO_NOW: "2026-10-18T17:00:00+08:00"
       PS_COOKIE_SECURE: "false"
       # 演示种子开关：true = 首次启动注入 36 个演示账号（口令 zhiyuan2026）+ 12.4 GiB 假基线。
       # 生产上线改成 "false"：只建目录建表，不写任何演示数据；第一个账号用
       # `POST /api/admin/users` 建。改成 false 时建议把 PS_DEMO_MODE 也设为 false
       # （空库 + 冻结时钟是矛盾组合，启动日志会打 WARNING）。
-      PS_SEED_DEMO_DATA: "true"
+      PS_SEED_DEMO_DATA: "false"
       # 首启超级管理员（仅 PS_SEED_DEMO_DATA=false 的空库需要，默认留空 = 不启用）：
       # 两者必须同时设置、密码至少 8 位；只在 admin_user 表为空时生效一次。
       # 建好后请立刻删掉下面两行并重启 —— 密码留在环境里等于长期后门。
@@ -29,13 +30,15 @@ services:
       PS_STORAGE_DIR: "/data-store/files"
       PS_THUMB_DIR: "/data-store/thumbs"
       PS_EXPORT_DIR: "/data-store/exports"
+      # 单文件上传上限（MB），需与 Nginx 的 client_max_body_size 保持一致
+      PS_UPLOAD_MAX_MB: "50"
     volumes:
       # ① SQLite 留在命名卷里：WAL 依赖共享内存映射（-shm），
       #    在 Windows 目录 bind mount（9p/virtiofs）上文件锁不可靠，
       #    典型症状是 `database is locked` 甚至库损坏。库只有 1 MB，不值得冒险。
       - zhiyuan-api-data:/app/data
       # ② 会持续增长的只有上传文件 / 缩略图 / 导出 —— 单独挂到 D 盘。
-      - D:/store/zhiyuan:/data-store
+      - /srv/zhiyuan:/data-store
     restart: unless-stopped
 
 volumes:

@@ -11,24 +11,12 @@ export function getBootstrap() {
 }
 
 /**
- * 登录。
- * @param {{email: string, password: string, remember?: boolean, next?: string}} payload 表单
+ * 登录（用户名 + 密码，邮箱不参与登录）。
+ * @param {{username: string, password: string, remember?: boolean, next?: string}} payload 表单
  * @returns {Promise<object>} `{ok, next, user, admin, remaining, requires_captcha, lock_seconds}`
  */
 export function login(payload) {
   return post('/api/auth/login', payload)
-}
-
-/**
- * 免费注册（演示版：邮箱 + 密码直接开通，不发也不校验验证码）。
- *
- * 成功后后端已写好会话 Cookie，返回体与 `login()` 同构，调用方应
- * `auth.bootstrap(true)` 刷新外壳再跳 `next`。
- * @param {{email: string, password: string, display_name?: string, next?: string}} payload 表单
- * @returns {Promise<object>} `{ok, next, user, admin, remaining, requires_captcha, lock_seconds}`
- */
-export function register(payload) {
-  return post('/api/auth/register', payload)
 }
 
 /**

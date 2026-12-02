@@ -15,14 +15,14 @@ from conftest import ADMIN_EMAIL, DEMO_PASSWORD, LIN_EMAIL, data_of, err_of
 
 pytestmark = pytest.mark.asyncio
 
-LOCKED_EMAIL = "chen.shu@team.dev"
+LOCKED_USERNAME = "chen"
 
 
 async def test_wrong_password_returns_200_with_decreasing_remaining(client):
     """错误密码：HTTP 200 + `ok:false`，`remaining` 逐次递减 4 → 3 → 2。"""
     for expected in (4, 3, 2):
         response = await client.post(
-            "/api/auth/login", json={"email": LIN_EMAIL, "password": "wrong-password"}
+            "/api/auth/login", json={"username": "lin", "password": "wrong-password"}
         )
 
         assert response.status_code == 200, "密码错必须是 200，否则前端 401 拦截器会误判"
@@ -38,12 +38,12 @@ async def test_five_failures_lock_account_with_429(client):
     """连续 5 次失败 → 429 `RATE_LIMITED` + `requires_captcha` + `lock_seconds`。"""
     for _ in range(4):
         response = await client.post(
-            "/api/auth/login", json={"email": LOCKED_EMAIL, "password": "bad-password"}
+            "/api/auth/login", json={"username": LOCKED_USERNAME, "password": "bad-password"}
         )
         assert response.status_code == 200
 
     locked = await client.post(
-        "/api/auth/login", json={"email": LOCKED_EMAIL, "password": "bad-password"}
+        "/api/auth/login", json={"username": LOCKED_USERNAME, "password": "bad-password"}
     )
 
     assert locked.status_code == 429
@@ -59,7 +59,7 @@ async def test_five_failures_lock_account_with_429(client):
 async def test_login_success_sets_httponly_cookie_and_next(client):
     """正确密码：`ok:true` + `next=/space` + HttpOnly / SameSite=lax 的会话 Cookie。"""
     response = await client.post(
-        "/api/auth/login", json={"email": LIN_EMAIL, "password": DEMO_PASSWORD}
+        "/api/auth/login", json={"username": "lin", "password": DEMO_PASSWORD}
     )
 
     data = data_of(response)
@@ -77,7 +77,7 @@ async def test_login_success_sets_httponly_cookie_and_next(client):
 async def test_admin_account_lands_on_admin_console(client):
     """后台账号登录后 `next=/admin`，且 `admin.caps` 非空。"""
     response = await client.post(
-        "/api/auth/login", json={"email": ADMIN_EMAIL, "password": DEMO_PASSWORD}
+        "/api/auth/login", json={"username": "admin", "password": DEMO_PASSWORD}
     )
 
     data = data_of(response)
@@ -101,15 +101,17 @@ async def test_next_is_sanitised_against_open_redirect(client, next_url, expecte
     """`next` 只允许站内相对路径（`_safe_next` 逐行搬到 api/auth.py，不能丢）。"""
     response = await client.post(
         "/api/auth/login",
-        json={"email": LIN_EMAIL, "password": DEMO_PASSWORD, "next": next_url},
+        json={"username": "lin", "password": DEMO_PASSWORD, "next": next_url},
     )
 
     assert data_of(response)["next"] == expected
 
 
-async def test_login_requires_email_and_password(client):
-    """缺邮箱或密码 → 422 `VALIDATION_ERROR`（前端做字段级提示）。"""
-    response = await client.post("/api/auth/login", json={"email": "", "password": ""})
+async def test_login_requires_username_and_password(client):
+    """缺用户名或密码 → 422 `VALIDATION_ERROR`（前端做字段级提示）。"""
+    response = await client.post(
+        "/api/auth/login", json={"username": "", "password": ""}
+    )
 
     assert response.status_code == 422
     assert err_of(response)["code"] == "VALIDATION_ERROR"
@@ -238,7 +240,7 @@ async def test_frozen_demo_clock_does_not_permanently_lock_login(client, dbsessi
     for _ in range(authsvc.FAIL_LIMIT):
         dbsession.add(
             LoginLog(
-                email_input=LIN_EMAIL,
+                email_input="lin",
                 success=False,
                 ip="127.0.0.1",
                 user_agent="regression",
@@ -248,7 +250,7 @@ async def test_frozen_demo_clock_does_not_permanently_lock_login(client, dbsessi
     await dbsession.commit()
 
     ok = await client.post(
-        "/api/auth/login", json={"email": LIN_EMAIL, "password": DEMO_PASSWORD}
+        "/api/auth/login", json={"username": "lin", "password": DEMO_PASSWORD}
     )
     assert ok.status_code == 200, "冻结时钟的历史失败不该把正确密码挡成人机验证"
     data = data_of(ok)
@@ -259,7 +261,7 @@ async def test_frozen_demo_clock_does_not_permanently_lock_login(client, dbsessi
     # 信封顶层 message 会被丢掉，非 INVALID 的错误（账号禁用等）不能被兜底掩盖。
     # 次数由 remaining 单独给，登录页自己渲染，所以 data.message 不带「还可尝试」。
     wrong = await client.post(
-        "/api/auth/login", json={"email": probe, "password": "bad-password"}
+        "/api/auth/login", json={"username": probe, "password": "bad-password"}
     )
     failed = data_of(wrong)
     assert failed["ok"] is False

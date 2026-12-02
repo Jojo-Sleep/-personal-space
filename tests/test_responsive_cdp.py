@@ -319,18 +319,18 @@ def live_site(seed_template: Path, tmp_path_factory: pytest.TempPathFactory):
 
         # 会话 Cookie：与浏览器里 `fetch('/api/auth/login')` 得到的是同一种东西
         tokens: dict[str, dict[str, str]] = {"anonymous": {}}
-        for label, email in (
-            ("lin", "lin@zhiyuan.dev"),
-            ("admin", "admin@zhiyuan.dev"),
+        for label, username in (
+            ("lin", "lin"),
+            ("admin", "admin"),
             # 陈舒：设计共建里是 editor（普通成员），作业投递箱里是 owner ——
             # 一张页面里同时存在「退出」与「转让/解散」两种菜单，正好验权限分流。
-            ("chen", "chen.shu@team.dev"),
+            ("chen", "chen"),
         ):
             with httpx.Client(base_url=base_url, timeout=10, trust_env=False) as client:
                 login = client.post(
-                    "/api/auth/login", json={"email": email, "password": "zhiyuan2026"}
+                    "/api/auth/login", json={"username": username, "password": "zhiyuan2026"}
                 )
-                assert login.status_code == 200, f"{email} 登录失败：{login.text[:200]}"
+                assert login.status_code == 200, f"{username} 登录失败：{login.text[:200]}"
                 assert login.json()["data"]["ok"] is True
                 tokens[label] = {"zsid": login.cookies["zsid"]}
 
@@ -885,7 +885,7 @@ def test_login_works_from_browser_fetch(live_site, cdp_browser):
                 """fetch('/api/auth/login', {
                      method: 'POST',
                      headers: { 'Content-Type': 'application/json' },
-                     body: JSON.stringify({ email: 'lin@zhiyuan.dev', password: 'zhiyuan2026' })
+                     body: JSON.stringify({ username: 'lin', password: 'zhiyuan2026' })
                    }).then(r => r.json()).then(b => JSON.stringify({
                      ok: b.data && b.data.ok,
                      next: b.data && b.data.next,
@@ -946,7 +946,7 @@ def test_thumb_route_serves_image(live_site):
     """F-02 补强：`/thumb/{id}` 返回真实 PNG，且越权访问 404。"""
     base_url = live_site["base_url"]
     with httpx.Client(base_url=base_url, timeout=10, trust_env=False) as lin:
-        lin.post("/api/auth/login", json={"email": "lin@zhiyuan.dev", "password": "zhiyuan2026"})
+        lin.post("/api/auth/login", json={"username": "lin", "password": "zhiyuan2026"})
         params: dict = {}
         parent = None
         for name in ("设计稿", "2026-Q4"):
@@ -975,7 +975,7 @@ def test_thumb_route_serves_image(live_site):
         assert 0 < thumb.height <= 480
 
     with httpx.Client(base_url=base_url, timeout=10, trust_env=False) as chen:
-        chen.post("/api/auth/login", json={"email": "chen.shu@team.dev", "password": "zhiyuan2026"})
+        chen.post("/api/auth/login", json={"username": "chen", "password": "zhiyuan2026"})
         forbidden = chen.get(f"/thumb/{image['id']}")
 
     assert forbidden.status_code == 404, "他人私有图片的缩略图必须 404（不泄露存在性）"
@@ -2015,17 +2015,17 @@ def test_word_rich_toolbar_and_bold_save(live_site, cdp_browser):
 # 6. 共享空间「加入空间」入口（增量 B）
 # ---------------------------------------------------------------------------
 
-JOIN_GUEST_EMAIL = "admin@zhiyuan.dev"
+JOIN_GUEST_USERNAME = "admin"
 JOIN_SPACE_ID = 1
 
 
-def _session_of(site: dict, email: str) -> tuple[dict[str, str], int]:
+def _session_of(site: dict, username: str) -> tuple[dict[str, str], int]:
     """登录一个账号，返回 (`zsid` Cookie 字典, user_id)。"""
     with httpx.Client(base_url=site["base_url"], timeout=15, trust_env=False) as client:
         login = client.post(
-            "/api/auth/login", json={"email": email, "password": "zhiyuan2026"}
+            "/api/auth/login", json={"username": username, "password": "zhiyuan2026"}
         )
-        assert login.status_code == 200, f"{email} 登录失败：{login.text[:200]}"
+        assert login.status_code == 200, f"{username} 登录失败：{login.text[:200]}"
         body = login.json()
         assert body["data"]["ok"] is True, body
         return {"zsid": login.cookies["zsid"]}, int(body["data"]["user"]["id"])
@@ -2116,10 +2116,10 @@ async def _wait_pathname(cdp: CDP, path: str, *, timeout: float = 20.0) -> str:
 async def _join_modal_state(site: dict, browser: dict) -> dict:
     """另一个账号在 `/spaces` 里粘贴邀请链接 → 查看 → 加入 → 落到详情页；再验反向用例。"""
     invite_url = _make_invite(site)
-    guest_cookies, guest_id = _session_of(site, JOIN_GUEST_EMAIL)
+    guest_cookies, guest_id = _session_of(site, JOIN_GUEST_USERNAME)
     before_ids = _space_ids(site, guest_cookies)
     assert JOIN_SPACE_ID not in before_ids, (
-        f"{JOIN_GUEST_EMAIL} 已经是空间 {JOIN_SPACE_ID} 的成员，无法验证「加入」"
+        f"{JOIN_GUEST_USERNAME} 已经是空间 {JOIN_SPACE_ID} 的成员，无法验证「加入」"
     )
 
     cdp, ws = await _open_page(browser)
