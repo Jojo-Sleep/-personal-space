@@ -12,11 +12,13 @@ from app.db.base import Base, CreatedMixin
 MODE_PREVIEW = "preview"
 MODE_DOWNLOAD = "download"
 MODE_UPLOAD = "upload"
-MODES = (MODE_PREVIEW, MODE_DOWNLOAD, MODE_UPLOAD)
+MODE_EDIT = "edit"
+MODES = (MODE_PREVIEW, MODE_DOWNLOAD, MODE_UPLOAD, MODE_EDIT)
 MODE_LABELS = {
     MODE_PREVIEW: "仅预览不可下载",
     MODE_DOWNLOAD: "可下载",
     MODE_UPLOAD: "仅上传（投递箱）",
+    MODE_EDIT: "可在线编辑",
 }
 
 LINK_ACTIVE = "active"
@@ -71,6 +73,7 @@ __all__ = [
     "MODE_PREVIEW",
     "MODE_DOWNLOAD",
     "MODE_UPLOAD",
+    "MODE_EDIT",
     "MODES",
     "MODE_LABELS",
     "LINK_ACTIVE",

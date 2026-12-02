@@ -269,7 +269,13 @@ def _split_cells(line: str) -> list[str]:
 
     这里也是**唯一**会让往返不完全等价的点：输入 `a,b` 会变成两列，
     再读出来是 `a\\tb`。这是功能而不是 bug——用户打逗号的意图就是分成两列。
+
+    例外：以 `=` 开头的一行按整格处理，不再按逗号拆。Excel 公式里
+    `=SUM(A1,A2)` / `=IF(A1>0,"是","否")` 的逗号是参数分隔符，拆开就会
+    把一条公式切成两个坏单元格（单列公式保存后再打开必然出错）。
     """
+    if line.startswith("="):
+        return [line]
     if "\t" in line:
         return line.split("\t")
     if "," in line:
@@ -470,7 +476,8 @@ def _normalize_newlines(text: str) -> str:
 #
 # 为什么是「受限」而不是「原样保存 HTML」：
 #     1. docx 的 OOXML 只有段落 + run + 少量字符属性，没有 CSS 盒模型，
-#        能无损往返的本来就只有字体族/字号/粗细/斜体/下划线/删除线/颜色/对齐/列表；
+#        能无损往返的本来就只有字体族/字号/粗细/斜体/下划线/删除线/颜色/高亮/
+#        对齐/列表/段落缩进/行距；
 #     2. 浏览器产出的 HTML 带 `class`/`data-*`/`<div>` 嵌套/`&nbsp;` 等噪音，
 #        直接落库会让「同一段内容」在不同浏览器里存出不同字节，往返比对永远不稳定；
 #     3. 白名单之外一律丢弃，天然挡住了把任意 HTML 塞进文档的注入面。
@@ -484,15 +491,20 @@ RICH_STYLE_PROPS = {
     "font-family",
     "font-size",
     "color",
+    "background-color",
     "font-weight",
     "font-style",
     "text-decoration",
     "vertical-align",
     "text-align",
+    "margin-left",
+    "line-height",
 }
 
 # 属性序列化顺序：sanitize / build / extract 三处只认这一份顺序。顺序一旦漂移，
 # 「HTML → docx → HTML」的字符串比对就会因为属性先后不同而误报。
+# 块级属性（text-align / margin-left / line-height）统一排在行内属性之后，
+# 保证「先写字号再加缩进」与「先缩进再写字号」序列化结果一致。
 STYLE_ORDER: tuple[str, ...] = (
     "font-family",
     "font-size",
@@ -501,7 +513,31 @@ STYLE_ORDER: tuple[str, ...] = (
     "text-decoration",
     "vertical-align",
     "color",
+    "background-color",
     "text-align",
+    "margin-left",
+    "line-height",
+)
+
+# Word 只支持 16 种标准高亮色（`w:highlight` 是枚举，不是任意 RGB）。
+# 前端调色板直接使用这张表里的值，往返才能做到"选什么色读回什么色"。
+HIGHLIGHT_PALETTE: tuple[tuple[str, str], ...] = (
+    ("yellow", "#ffff00"),
+    ("bright_green", "#00ff00"),
+    ("turquoise", "#00ffff"),
+    ("pink", "#ff00ff"),
+    ("blue", "#0000ff"),
+    ("red", "#ff0000"),
+    ("dark_blue", "#000080"),
+    ("teal", "#008080"),
+    ("green", "#008000"),
+    ("violet", "#800080"),
+    ("dark_red", "#800000"),
+    ("dark_yellow", "#808000"),
+    ("gray_50", "#808080"),
+    ("gray_25", "#c0c0c0"),
+    ("black", "#000000"),
+    ("white", "#ffffff"),
 )
 
 # 单次编辑上限：富文本比纯文本膨胀得多（每段可能多出好几个 span），
@@ -641,15 +677,51 @@ def _clean_font_family(value: str) -> str:
     return text
 
 
+def _clean_length(value: str) -> str:
+    """段落缩进：只接受 `Npt` / `Npx`（换算成 pt），范围 0–400。
+
+    与字号共用 `_FONT_SIZE_RE`：`margin-left:24pt` / `margin-left:32px` 都归一成 pt，
+    前端「增加缩进」固定按 24pt 步进，读回时数值稳定。
+    """
+    match = _FONT_SIZE_RE.match((value or "").strip().lower())
+    if not match:
+        return ""
+    number = float(match.group(1))
+    if match.group(2) == "px":
+        number = number * 0.75
+    if number < 0 or number > 400:
+        return ""
+    return _format_pt(number)
+
+
+def _clean_line_height(value: str) -> str:
+    """行距：只接受无单位倍数（`1` / `1.15` / `1.5` / `2`），范围 0.9–3。
+
+    为什么不接受 px/pt：docx 的 `line_spacing` 用倍数能随字号缩放，
+    换算成固定磅值在换字号后会显得忽宽忽窄；限定一种单位往返才稳定。
+    """
+    text = (value or "").strip().lower()
+    try:
+        number = float(text)
+    except ValueError:
+        return ""
+    if number < 0.9 or number > 3:
+        return ""
+    return f"{round(number, 2):g}"
+
+
 _CLEANERS = {
     "font-family": _clean_font_family,
     "font-size": _clean_font_size,
     "color": _clean_color,
+    "background-color": _clean_color,
     "font-weight": _clean_font_weight,
     "font-style": _clean_font_style,
     "text-decoration": _clean_text_decoration,
     "vertical-align": _clean_vertical_align,
     "text-align": _clean_text_align,
+    "margin-left": _clean_length,
+    "line-height": _clean_line_height,
 }
 
 #: 样式属性别名 → 规范属性名。
@@ -708,12 +780,16 @@ def _parse_style(raw: str) -> dict[str, str]:
     return _ordered_style(style)
 
 
+#: 只作用于段落（docx 的 run 没有缩进/行距概念）的样式属性。
+_BLOCK_STYLE_PROPS = frozenset({"text-align", "margin-left", "line-height"})
+
+
 def _split_block_style(style: dict[str, str]) -> tuple[dict[str, str], dict[str, str]]:
-    """把一份样式拆成「块级（text-align）」与「行内（其余）」两部分。"""
+    """把一份样式拆成「块级（对齐/缩进/行距）」与「行内（其余）」两部分。"""
     block: dict[str, str] = {}
     inline: dict[str, str] = {}
     for prop, value in style.items():
-        if prop == "text-align":
+        if prop in _BLOCK_STYLE_PROPS:
             block[prop] = value
         else:
             inline[prop] = value
@@ -723,7 +799,9 @@ def _split_block_style(style: dict[str, str]) -> tuple[dict[str, str], dict[str,
 def _inline_style_for_tag(tag: str, raw_style: str) -> dict[str, str]:
     """行内标签 → 样式：`<b>` 等价于 `font-weight:bold`，其余同理。"""
     style = _parse_style(raw_style)
-    style.pop("text-align", None)
+    # 块级属性挂在行内标签上没有意义（docx 的 run 不支持缩进/行距），直接丢弃
+    for prop in _BLOCK_STYLE_PROPS:
+        style.pop(prop, None)
     if tag in ("b", "strong"):
         style["font-weight"] = "bold"
     elif tag in ("i", "em"):
@@ -998,6 +1076,40 @@ def sanitize_html(html: str) -> str:
 # ---- docx 生成 ----
 
 
+def _hex_to_rgb(value: str) -> tuple[int, int, int]:
+    """`#rrggbb` → (r, g, b)。"""
+    digits = value.lstrip("#")
+    return int(digits[0:2], 16), int(digits[2:4], 16), int(digits[4:6], 16)
+
+
+def _docx_highlight_of(color: str) -> Any:
+    """`#rrggbb` → 最接近的 `WD_COLOR_INDEX`（Word 高亮只有 16 种枚举色）。
+
+    前端高亮调色板用的就是 `HIGHLIGHT_PALETTE`，正常路径是精确命中；
+    这里做「最近色」兜底，是为了让用户从别处粘贴进来的任意背景色也不至于保存失败。
+    """
+    from docx.enum.text import WD_COLOR_INDEX
+
+    target = _hex_to_rgb(color)
+    name = min(
+        HIGHLIGHT_PALETTE,
+        key=lambda item: sum(
+            (channel - base) ** 2 for channel, base in zip(target, _hex_to_rgb(item[1]))
+        ),
+    )[0]
+    return getattr(WD_COLOR_INDEX, name.upper())
+
+
+def _docx_highlight_hex(highlight: Any) -> str:
+    """`WD_COLOR_INDEX` → `#rrggbb`；未设置（None）时返回空串。"""
+    from docx.enum.text import WD_COLOR_INDEX
+
+    for name, color in HIGHLIGHT_PALETTE:
+        if highlight == getattr(WD_COLOR_INDEX, name.upper()):
+            return color
+    return ""
+
+
 def _apply_docx_run_style(run: Any, style: dict[str, str]) -> None:
     """把受限样式落到 python-docx 的 `Run` 上（含中文字体）。"""
     from docx.oxml.ns import qn
@@ -1028,6 +1140,10 @@ def _apply_docx_run_style(run: Any, style: dict[str, str]) -> None:
     if color:
         run.font.color.rgb = RGBColor.from_string(color.lstrip("#").upper())
 
+    background = style.get("background-color", "")
+    if background:
+        run.font.highlight_color = _docx_highlight_of(background)
+
     family = style.get("font-family", "")
     if family:
         run.font.name = family
@@ -1040,18 +1156,27 @@ def _apply_docx_run_style(run: Any, style: dict[str, str]) -> None:
 
 
 def _apply_docx_paragraph_style(paragraph: Any, style: dict[str, str]) -> None:
-    """段落级只有对齐（其余样式都在 run 上）。"""
+    """段落级样式：对齐 / 左缩进 / 行距（其余样式都在 run 上）。"""
     from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.shared import Pt
 
     align = style.get("text-align", "")
-    if not align:
-        return
-    paragraph.alignment = {
-        "left": WD_ALIGN_PARAGRAPH.LEFT,
-        "center": WD_ALIGN_PARAGRAPH.CENTER,
-        "right": WD_ALIGN_PARAGRAPH.RIGHT,
-        "justify": WD_ALIGN_PARAGRAPH.JUSTIFY,
-    }[align]
+    if align:
+        paragraph.alignment = {
+            "left": WD_ALIGN_PARAGRAPH.LEFT,
+            "center": WD_ALIGN_PARAGRAPH.CENTER,
+            "right": WD_ALIGN_PARAGRAPH.RIGHT,
+            "justify": WD_ALIGN_PARAGRAPH.JUSTIFY,
+        }[align]
+
+    margin = style.get("margin-left", "")
+    if margin:
+        paragraph.paragraph_format.left_indent = Pt(float(margin[:-2]))
+
+    line_height = style.get("line-height", "")
+    if line_height:
+        # docx 的倍数行距：1.5 = 一倍半，随字号缩放，比固定磅值更稳
+        paragraph.paragraph_format.line_spacing = float(line_height)
 
 
 def _add_docx_paragraph(document: Any, block: _Block) -> Any:
@@ -1141,6 +1266,28 @@ def _docx_alignment(paragraph: Any) -> str:
     }.get(value, "")
 
 
+def _docx_paragraph_style(paragraph: Any) -> dict[str, str]:
+    """段落级样式（对齐 / 缩进 / 行距）→ 受限 HTML 的块级样式字典。"""
+    style: dict[str, str] = {}
+    align = _docx_alignment(paragraph)
+    if align:
+        style["text-align"] = align
+    try:
+        fmt = paragraph.paragraph_format
+        if fmt.left_indent is not None:
+            style["margin-left"] = _format_pt(fmt.left_indent.pt)
+        spacing = fmt.line_spacing
+        # 只有「倍数行距」能表达成 CSS 的无单位 line-height；
+        # 固定磅值（Length）在受限 HTML 里没有对应单位，宁可不还原也不瞎换算。
+        if isinstance(spacing, float):
+            cleaned = _clean_line_height(str(spacing))
+            if cleaned:
+                style["line-height"] = cleaned
+    except Exception:  # noqa: BLE001 - 损坏的 pPr 按「未设置」处理
+        pass
+    return _ordered_style(style)
+
+
 def _docx_run_color(run: Any) -> str:
     """run 的颜色 → `#rrggbb`；主题色/未设置时返回空串（主题色没有固定 RGB）。"""
     try:
@@ -1189,6 +1336,12 @@ def _docx_run_to_runs(run: Any) -> list[_Run]:
     color = _docx_run_color(run)
     if color:
         style["color"] = color
+    try:
+        highlight = _docx_highlight_hex(run.font.highlight_color)
+    except Exception:  # noqa: BLE001 - 损坏的 highlight 按「未设置」处理
+        highlight = ""
+    if highlight:
+        style["background-color"] = highlight
     style = _ordered_style(style)
 
     output: list[_Run] = []
@@ -1227,10 +1380,7 @@ def extract_html_from_docx(data: bytes) -> str:
     blocks: list[_Block] = []
     for paragraph in document.paragraphs:
         tag, list_type = _docx_block_kind(paragraph)
-        block_style: dict[str, str] = {}
-        align = _docx_alignment(paragraph)
-        if align:
-            block_style["text-align"] = align
+        block_style = _docx_paragraph_style(paragraph)
         runs: list[_Run] = []
         for run in paragraph.runs:
             runs.extend(_docx_run_to_runs(run))

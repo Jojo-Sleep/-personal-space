@@ -670,6 +670,12 @@ async def create_share(
     node_id = body.get("node_id")
     if space_id:
         await permsvc.require_space(db, int(space_id), user, permsvc.RESHARE)
+        # 同时带了 node_id 时必须确认节点确实在该空间：否则可以借一个
+        # 有权限的空间壳去分享别人空间里的文件（链接会挂错归属）。
+        if node_id:
+            node = await permsvc.require_node(db, int(node_id), user, permsvc.RESHARE)
+            if node.owner_type != OWNER_SPACE or int(node.owner_id) != int(space_id):
+                raise NotFoundError()
     elif node_id:
         await permsvc.require_node(db, int(node_id), user, permsvc.RESHARE)
 

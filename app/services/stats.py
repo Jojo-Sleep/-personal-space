@@ -266,6 +266,24 @@ async def todo_progress(db: AsyncSession, user_id: int) -> tuple[int, int]:
     return done, total
 
 
+async def todos_with_progress(
+    db: AsyncSession, user_id: int, limit: int = 8
+) -> tuple[list[Todo], int, int]:
+    """一次查询同时拿到首页待办切片与进度 `(前 N 条, 已完成, 总数)`。
+
+    首页原来跑两条查询（列表 + 分组计数），待办量级很小，取回全量在内存里
+    算进度更快也更省一次往返。
+    """
+    result = await db.execute(
+        select(Todo)
+        .where(Todo.user_id == user_id)
+        .order_by(Todo.sort_order.asc(), Todo.id.asc())
+    )
+    rows = list(result.scalars().all())
+    done = sum(1 for item in rows if item.done)
+    return rows[:limit], done, len(rows)
+
+
 async def recent_activities(db: AsyncSession, limit: int = 3) -> list[ActivityItem]:
     """共享动态（D1 右栏 3 条）。"""
     result = await db.execute(
@@ -350,8 +368,7 @@ async def overview(db: AsyncSession, user: User) -> Dashboard:
             )
         )
 
-    todos = await list_todos(db, user.id)
-    done, total = await todo_progress(db, user.id)
+    todos, done, total = await todos_with_progress(db, user.id)
 
     notes = await notesvc.recent_notes(db, user.id, limit=3)
     tags_map = await notesvc.tags_for_notes(db, [item.id for item in notes])
@@ -434,6 +451,7 @@ __all__ = [
     "spaces_of_user",
     "list_todos",
     "todo_progress",
+    "todos_with_progress",
     "recent_activities",
     "snapshot",
     "snapshots",

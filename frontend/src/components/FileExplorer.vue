@@ -25,6 +25,7 @@ import FileViewer from '@/components/FileViewer.vue'
 import Icon from '@/components/Icon.vue'
 import Modal from '@/components/Modal.vue'
 import NewDocModal from '@/components/NewDocModal.vue'
+import ShareFileModal from '@/components/ShareFileModal.vue'
 import * as driveApi from '@/api/drive'
 import { useToastStore } from '@/stores/toast'
 import { useUiStore } from '@/stores/ui'
@@ -98,6 +99,8 @@ const clipboard = ref(null)
 const menu = ref({ open: false, x: 0, y: 0, row: null })
 
 const newDocOpen = ref(false)
+/** 单文件「分享后可一起编辑」弹窗。 */
+const shareFileOpen = ref(false)
 const uploadInput = ref(null)
 const renameModal = ref({ open: false, name: '', saving: false })
 
@@ -1289,6 +1292,16 @@ defineExpose({ refresh })
             <Icon name="pencil" :size="14" />在线编辑
           </button>
           <button
+            v-if="canStartEdit"
+            type="button"
+            class="btn btn--ghost btn--sm share-file-trigger"
+            :disabled="busy"
+            title="生成一个打开即可编辑的链接（无需登录）"
+            @click="shareFileOpen = true"
+          >
+            <Icon name="link" :size="14" />分享编辑
+          </button>
+          <button
             type="button"
             class="btn btn--ghost btn--sm"
             :disabled="busy"
@@ -1348,6 +1361,14 @@ defineExpose({ refresh })
       :busy="creating"
       @close="newDocOpen = false"
       @submit="submitNewDoc"
+    />
+
+    <ShareFileModal
+      :open="shareFileOpen"
+      :node-id="selected ? selected.id : 0"
+      :space-id="props.ownerType === 'space' ? props.ownerId : null"
+      :file-name="selected ? selected.name : ''"
+      @close="shareFileOpen = false"
     />
 
     <Modal

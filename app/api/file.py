@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import quote
 
+import anyio
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from fastapi.responses import Response, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -66,6 +67,38 @@ def _is_text_like(node: Any) -> bool:
     if mime in TEXT_MIMES:
         return True
     return node.extension in TEXT_EXTS
+
+
+# `/raw` 允许 `inline` 的 MIME 白名单（其余一律 `attachment`）。
+# 关键是把 HTML / XML / SVG 排除在外：它们能被浏览器当页面或可执行矢量执行，
+# 一旦以 inline 返回就是存储型 XSS。
+INLINE_BLOCKED = frozenset({"text/html", "text/xml", "image/svg+xml"})
+
+
+def _inline_disposition(name: str, mime: str) -> str:
+    """按 MIME 决定 `inline` 还是 `attachment`。"""
+    lowered = (mime or "").lower()
+    allowed = (
+        lowered.startswith("image/")
+        or lowered.startswith("audio/")
+        or lowered.startswith("video/")
+        or lowered.startswith("text/")
+        or lowered == "application/pdf"
+    )
+    kind = "inline" if allowed and lowered not in INLINE_BLOCKED else "attachment"
+    return f"{kind}; filename*=UTF-8''{quote(name)}"
+
+
+def _read_preview(key: str, limit: int) -> tuple[bytes, bool]:
+    """同步读取预览字节（在线程池里执行，避免阻塞事件循环）。"""
+    store = storagesvc.get_storage()
+    buffer = bytearray()
+    for chunk in store.open_stream(key):
+        if len(buffer) + len(chunk) > limit:
+            buffer.extend(chunk[: limit - len(buffer)])
+            return bytes(buffer), True
+        buffer.extend(chunk)
+    return bytes(buffer), False
 
 
 async def _payload(request: Request) -> dict[str, Any]:
@@ -609,14 +642,9 @@ async def preview_file(
     store = storagesvc.get_storage()
     truncated = False
     if node.storage_key and store.exists(node.storage_key):
-        buffer = bytearray()
-        for chunk in store.open_stream(node.storage_key):
-            if len(buffer) + len(chunk) > PREVIEW_LIMIT:
-                buffer.extend(chunk[: PREVIEW_LIMIT - len(buffer)])
-                truncated = True
-                break
-            buffer.extend(chunk)
-        raw = bytes(buffer)
+        raw, truncated = await anyio.to_thread.run_sync(
+            _read_preview, node.storage_key, PREVIEW_LIMIT
+        )
     else:
         raw = storagesvc.placeholder_bytes(node.name, int(node.size or 0), node.mime or "")
 
@@ -742,18 +770,23 @@ async def save_file_content(
 @router.get("/files/{node_id}/raw")
 async def raw_file(
     node_id: int,
+    request: Request,
     user: User = Depends(api_user),
     db: AsyncSession = Depends(get_db),
 ):
     """内联原始字节（图片放大 / 视频播放 / 音频试听专用）。
 
-    与 `/download` 的**唯一**差别是 `Content-Disposition: inline`：
-    `<img src>`、`<video src>` 拿到 attachment 会拒绝渲染，用户点开只能看到破图。
+    与 `/download` 的**唯一**差别是 `Content-Disposition` 的取值：
+    图片/音视频/纯文本/PDF 走 `inline`（`<img src>`、`<video src>` 只认它），
+    其余类型（含 HTML / XML / SVG）一律 `attachment`，防止上传件被浏览器
+    当页面或可执行矢量执行。
 
     三级兜底（与 `open_thumbnail` 同思路，演示库很多节点只有元数据）：
       1. 有真实对象 → 流式返回真实字节；
       2. 图片但没有对象、有缩略图 → 返回缩略图（放大不了总比破图好）；
       3. 其它（视频/音频占位文件）→ 返回占位文本，前端 `error` 事件会切成提示面板。
+
+    `ETag` 由节点 `updated_at` + 体积派生，命中 `If-None-Match` 直接 304。
 
     刻意**不支持 Range**：占位实现里没有随机读，声明了 `Accept-Ranges` 反而会让
     浏览器发出 206 请求、卡住播放。视频进度条因此不可拖动（演示版可接受）。
@@ -763,10 +796,15 @@ async def raw_file(
         return json_err("VALIDATION_ERROR", "文件夹不支持预览", 422)
 
     mime = node.mime or "application/octet-stream"
+    stamp = node.updated_at or node.created_at
+    etag = f'W/"{node.id}-{int(stamp.timestamp())}-{int(node.size or 0)}"'
     headers = {
-        "Content-Disposition": f"inline; filename*=UTF-8''{quote(node.name)}",
+        "Content-Disposition": _inline_disposition(node.name, mime),
         "Cache-Control": "private, max-age=60",
+        "ETag": etag,
     }
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers=headers)
     store = storagesvc.get_storage()
     if node.storage_key and store.exists(node.storage_key):
         return StreamingResponse(
@@ -806,7 +844,7 @@ async def download_file(
         # 声明会误导浏览器判定「下载被截断」。
         headers={
             "Content-Disposition": disposition,
-            "Accept-Ranges": "bytes",
+            # 不声明 Accept-Ranges：本实现不支持随机读，声明它会让客户端发 206 后卡住
             "X-Demo-Size": str(stream.size),
         },
     )

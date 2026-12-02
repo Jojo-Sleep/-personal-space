@@ -19,26 +19,17 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# 依赖层：只拷 pyproject.toml（不拷代码），改业务代码不会让这层失效。
-# 版本范围与 pyproject.toml 的 [project].dependencies 一一对应（共 13 个）。
-# ⚠️ 刻意不用 uv：镜像里不需要包管理器的锁与缓存，pip 一次装完更小更稳。
-# ⚠️ 这里是**显式列举**包名，所以 pyproject.toml 加依赖时必须同步加到这里，
-#    否则容器里 import 会 ModuleNotFoundError（uv.lock 不参与本镜像构建）。
-COPY pyproject.toml ./
-RUN pip install --no-cache-dir \
-        "fastapi>=0.162,<0.163" \
-        "uvicorn[standard]>=0.54" \
-        "sqlalchemy[asyncio]>=2.1,<2.2" \
-        "aiosqlite>=0.22" \
-        "pydantic-settings>=2.16" \
-        "python-multipart" \
-        "argon2-cffi" \
-        "itsdangerous" \
-        "markdown-it-py" \
-        "pillow" \
-        "python-docx>=1.2.0" \
-        "openpyxl>=3.1.5" \
-        "python-pptx>=1.0.2"
+# 依赖层：只拷 pyproject.toml + uv.lock（不拷代码），改业务代码不会让这层失效。
+# 用 uv 从锁文件导出确定性依赖再交给 pip 安装，**不再手写第二份包名清单**
+# （以前 pyproject.toml 加依赖必须同步改这里，漏改就是运行期 ModuleNotFoundError）。
+# `--no-emit-project`：本仓库只声明依赖、不作包发布，避免导出 `-e .`。
+COPY pyproject.toml uv.lock ./
+RUN pip install --no-cache-dir uv \
+    && uv export --frozen --no-dev --no-hashes --no-emit-project \
+        --format requirements-txt > /tmp/requirements.txt \
+    && pip install --no-cache-dir -r /tmp/requirements.txt \
+    && pip uninstall -y uv \
+    && rm -f /tmp/requirements.txt
 
 # 只拷后端代码；`frontend/` 一个字节都不进来（见 .dockerignore）
 COPY app ./app

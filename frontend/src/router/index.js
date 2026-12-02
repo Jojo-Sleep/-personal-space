@@ -11,22 +11,10 @@ import AdminShell from '@/layouts/AdminShell.vue'
 import PublicLayout from '@/layouts/PublicLayout.vue'
 import BlankLayout from '@/layouts/BlankLayout.vue'
 
+// 首屏只静态引入登录页与空间页；其余视图按路由懒加载，
+// 让「打开首页」不必先下载整个后台的代码。
 import LoginView from '@/views/LoginView.vue'
 import SpaceView from '@/views/SpaceView.vue'
-import DriveView from '@/views/DriveView.vue'
-import NotesView from '@/views/NotesView.vue'
-import SpacesView from '@/views/SpacesView.vue'
-import SpaceDetailView from '@/views/SpaceDetailView.vue'
-import ShareView from '@/views/ShareView.vue'
-import JoinView from '@/views/JoinView.vue'
-import AdminDashboardView from '@/views/AdminDashboardView.vue'
-import AdminUsersView from '@/views/AdminUsersView.vue'
-import AdminReviewView from '@/views/AdminReviewView.vue'
-import AdminReviewItemView from '@/views/AdminReviewItemView.vue'
-import AdminAuditView from '@/views/AdminAuditView.vue'
-import AdminSettingsView from '@/views/AdminSettingsView.vue'
-import TokensView from '@/views/TokensView.vue'
-import NotFoundView from '@/views/NotFoundView.vue'
 
 import { setupGuards } from './guards'
 
@@ -56,32 +44,32 @@ const routes = [
       {
         path: 'drive',
         name: 'drive',
-        component: DriveView,
+        component: () => import('@/views/DriveView.vue'),
         meta: { requiresAuth: true, nav: 'drive', title: '云空间' },
       },
       {
         path: 'drive/trash',
         name: 'drive-trash',
-        component: DriveView,
+        component: () => import('@/views/DriveView.vue'),
         props: { mode: 'trash' },
         meta: { requiresAuth: true, nav: 'trash', title: '回收站' },
       },
       {
         path: 'notes',
         name: 'notes',
-        component: NotesView,
+        component: () => import('@/views/NotesView.vue'),
         meta: { requiresAuth: true, nav: 'notes', title: '备忘录' },
       },
       {
         path: 'spaces',
         name: 'spaces',
-        component: SpacesView,
+        component: () => import('@/views/SpacesView.vue'),
         meta: { requiresAuth: true, nav: 'spaces', title: '共享空间' },
       },
       {
         path: 'spaces/:id(\\d+)',
         name: 'space-detail',
-        component: SpaceDetailView,
+        component: () => import('@/views/SpaceDetailView.vue'),
         // 详情页用 props 拿 id（组件内不再直接读 route.params）
         props: true,
         meta: { requiresAuth: true, nav: 'spaces', title: '共享空间' },
@@ -97,7 +85,7 @@ const routes = [
       {
         path: '',
         name: 'share',
-        component: ShareView,
+        component: () => import('@/views/ShareView.vue'),
         meta: { public: true, bare: true, title: '分享链接' },
       },
     ],
@@ -111,7 +99,7 @@ const routes = [
       {
         path: '',
         name: 'join',
-        component: JoinView,
+        component: () => import('@/views/JoinView.vue'),
         meta: { public: true, bare: true, title: '邀请加入' },
       },
     ],
@@ -125,25 +113,25 @@ const routes = [
       {
         path: '',
         name: 'admin',
-        component: AdminDashboardView,
+        component: () => import('@/views/AdminDashboardView.vue'),
         meta: { requiresAuth: true, requiresAdmin: true, cap: 'admin:view', nav: 'dashboard', title: '运营总览' },
       },
       {
         path: 'users',
         name: 'admin-users',
-        component: AdminUsersView,
+        component: () => import('@/views/AdminUsersView.vue'),
         meta: { requiresAuth: true, requiresAdmin: true, cap: 'users:view', nav: 'users', title: '用户与配额' },
       },
       {
         path: 'review',
         name: 'admin-review',
-        component: AdminReviewView,
+        component: () => import('@/views/AdminReviewView.vue'),
         meta: { requiresAuth: true, requiresAdmin: true, cap: 'review:view', nav: 'review', title: '内容审核' },
       },
       {
         path: 'review/:id(\\d+)',
         name: 'admin-review-item',
-        component: AdminReviewItemView,
+        component: () => import('@/views/AdminReviewItemView.vue'),
         meta: {
           requiresAuth: true,
           requiresAdmin: true,
@@ -156,13 +144,13 @@ const routes = [
       {
         path: 'audit',
         name: 'admin-audit',
-        component: AdminAuditView,
+        component: () => import('@/views/AdminAuditView.vue'),
         meta: { requiresAuth: true, requiresAdmin: true, cap: 'audit:view', nav: 'audit', title: '审计日志' },
       },
       {
         path: 'settings',
         name: 'admin-settings',
-        component: AdminSettingsView,
+        component: () => import('@/views/AdminSettingsView.vue'),
         // 故意**不加** cap：非超管直接进 URL 时由页面渲染「无权限」面板
         // （服务端没有 settings 接口，用 `auth.canSettings` 判定即可，避免白屏或静默跳走）
         meta: { requiresAuth: true, requiresAdmin: true, nav: 'settings', title: '系统设置' },
@@ -174,7 +162,7 @@ const routes = [
   {
     path: '/tokens',
     name: 'tokens',
-    component: TokensView,
+    component: () => import('@/views/TokensView.vue'),
     meta: { public: true, title: '设计令牌' },
   },
 
@@ -182,7 +170,7 @@ const routes = [
   {
     path: '/:pathMatch(.*)*',
     name: 'not-found',
-    component: NotFoundView,
+    component: () => import('@/views/NotFoundView.vue'),
     meta: { public: true, title: '页面不存在' },
   },
 ]

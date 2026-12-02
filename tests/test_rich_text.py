@@ -531,3 +531,51 @@ async def test_superscript_survives_real_put_and_get(auth_client):
     xml = _docx_xml(downloaded.content)
     assert 'w:val="superscript"' in xml, f"docx 里没有上标标记：{xml[:400]}"
     assert 'w:val="subscript"' in xml, f"docx 里没有下标标记：{xml[:400]}"
+
+
+# ---------------------------------------------------------------------------
+# 6. 段落缩进 / 行距 / 文字高亮（本次新增的富文本能力）
+# ---------------------------------------------------------------------------
+
+
+async def test_indent_line_height_and_highlight_survive_docx_roundtrip():
+    """`margin-left` / `line-height`（块级）与 `background-color`（run 级）必须能往返。"""
+    source = (
+        '<p style="margin-left:24pt;line-height:1.5">'
+        '<span style="background-color:#ffff00">高亮</span>正文</p>'
+        '<h2 style="margin-left:48px">缩进标题</h2>'
+    )
+    sanitized = office.sanitize_html(source)
+
+    assert "margin-left:24pt" in sanitized, f"段落缩进未保留：{sanitized}"
+    assert "line-height:1.5" in sanitized, f"行距未保留：{sanitized}"
+    assert "background-color:#ffff00" in sanitized, f"文字高亮未保留：{sanitized}"
+    assert "margin-left:36pt" in sanitized, f"48px 应换算成 36pt：{sanitized}"
+
+    restored = office.extract_html_from_docx(office.build_docx_from_html(sanitized))
+    assert restored == sanitized, (
+        "缩进/行距/高亮往返不一致\n"
+        f"提交后规范化：{sanitized}\n读回后规范化：{restored}"
+    )
+
+    # 非法值一律丢弃：行距超范围、缩进用 em、背景只给 url 写法
+    dirty = office.sanitize_html(
+        '<p style="line-height:5;margin-left:2em">x</p>'
+        '<p><span style="background:url(javascript:1)">y</span></p>'
+    )
+    assert "line-height" not in dirty, f"超范围行距未被丢弃：{dirty}"
+    assert "margin-left" not in dirty, f"非法单位缩进未被丢弃：{dirty}"
+    assert "background" not in dirty.lower(), f"非白名单背景写法未被丢弃：{dirty}"
+
+
+async def test_excel_formula_with_commas_is_not_split_into_cells():
+    """以 `=` 开头的公式按整格保存：`=SUM(A1,A2)` 的逗号是参数分隔符，不是列分隔符。"""
+    row = '=SUM(A1,A2)\t=IF(B1>0,"是","否")'
+    data = office.build_bytes(office.KIND_EXCEL, row)
+    assert office.extract_text(office.KIND_EXCEL, data) == row, "多列公式往返丢字符"
+
+    single = "=SUM(A1:A5)"
+    data = office.build_bytes(office.KIND_EXCEL, single)
+    assert office.extract_text(office.KIND_EXCEL, data) == single, (
+        "单列公式被逗号拆成两格（或保存后公式丢失）"
+    )

@@ -20,11 +20,12 @@ import Icon from '@/components/Icon.vue'
 import Modal from '@/components/Modal.vue'
 import * as spacesApi from '@/api/spaces'
 
-/** 权限三选一（与 `app/models/share.py` 的 `MODE_LABELS` 同源）。 */
+/** 权限选项（与 `app/models/share.py` 的 `MODE_LABELS` 同源）。 */
 const MODE_OPTIONS = [
   { value: 'preview', label: '仅预览不可下载' },
   { value: 'download', label: '可下载' },
   { value: 'upload', label: '仅上传（投递箱）' },
+  { value: 'edit', label: '可在线编辑' },
 ]
 
 /** 有效期四选一 + 「保持当前」。`0` = 不限期，其余单位是天。 */

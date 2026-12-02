@@ -50,10 +50,18 @@ async def file_thumbnail(
     同时支持 `HEAD`（`curl -I` 探活只回响应头）。
     """
     node = await permsvc.require_readable_node(db, node_id, user)
+    stamp = node.updated_at or node.created_at
+    etag = f'W/"{node.id}-{int(stamp.timestamp())}-{node.thumb_key or "0"}"'
+    if request.headers.get("if-none-match") == etag:
+        return Response(
+            status_code=304,
+            headers={"ETag": etag, "Cache-Control": "private, max-age=3600"},
+        )
     data, mime = await filesvc.open_thumbnail(db, node)
     headers = {
         "Cache-Control": "private, max-age=3600",
         "Content-Length": str(len(data)),
+        "ETag": etag,
     }
     if request.method == "HEAD":
         return Response(status_code=200, media_type=mime, headers=headers)

@@ -27,6 +27,7 @@ from app.models.file import OWNER_SPACE, FileNode
 from app.models.share import MODE_UPLOAD, ShareLink
 from app.security import sign_token, unsign_token
 from app.services import file as filesvc
+from app.services import office as officesvc
 from app.services import share as sharesvc
 from app.services import stats
 from app.services import storage as storagesvc
@@ -86,6 +87,7 @@ def _invalid_payload() -> dict[str, Any]:
         "share_url": "",
         "items": [],
         "can_download": False,
+        "can_edit": False,
         "attempts_left": 0,
         "blocked": False,
         "upload_max_mb": int(settings.UPLOAD_MAX_MB),
@@ -115,6 +117,7 @@ async def share_state(
                 "share_url": share_url,
                 "items": [],
                 "can_download": False,
+                "can_edit": False,
                 "attempts_left": left,
                 "blocked": left <= 0,
                 "upload_max_mb": int(settings.UPLOAD_MAX_MB),
@@ -130,6 +133,7 @@ async def share_state(
                 "share_url": share_url,
                 "items": [],
                 "can_download": False,
+                "can_edit": False,
                 "attempts_left": sharesvc.MAX_CODE_ATTEMPTS,
                 "blocked": False,
                 "upload_max_mb": int(settings.UPLOAD_MAX_MB),
@@ -157,6 +161,7 @@ async def share_state(
                 for item in items
             ],
             "can_download": sharesvc.download_allowed(link),
+            "can_edit": sharesvc.can_edit(link),
             "attempts_left": sharesvc.MAX_CODE_ATTEMPTS,
             "blocked": False,
             "upload_max_mb": int(settings.UPLOAD_MAX_MB),
@@ -221,6 +226,111 @@ async def share_upload(
     data = await storagesvc.read_upload(file, settings.UPLOAD_MAX_MB * 1024 * 1024)
     await sharesvc.deliver_upload(db, link, filename=filename, data=data)
     return json_ok({"ok": True, "filename": filename})
+
+
+@router.get("/share/{code}/files/{node_id}/content")
+async def share_file_content(
+    code: str,
+    node_id: int,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """访客读取可在线编辑的内容（仅 `edit` 模式）。
+
+    与登录态的 `GET /api/files/{node_id}/content` 返回同构，额外带 `version`
+    （内容哈希）用于保存时的乐观锁。非 edit 模式一律 404，不泄露节点是否存在。
+    """
+    link = await sharesvc.resolve(db, code)
+    if link is None or not sharesvc.can_edit(link):
+        return json_err("NOT_FOUND", "链接不存在或已失效", 404)
+    if link.need_code and not _granted(request, link):
+        return json_err("FORBIDDEN", "请先输入提取码", 403)
+
+    node = await sharesvc.content_node(db, link, node_id)
+    if node is None:
+        return json_err("NOT_FOUND", "文件不存在", 404)
+
+    content = await filesvc.read_content(db, node)
+    editable = (
+        content["kind"] != officesvc.KIND_UNSUPPORTED
+        and not content["placeholder"]
+    )
+    await sharesvc.touch(db, link)
+    return json_ok(
+        {
+            "id": node.id,
+            "name": node.name,
+            "kind": content["kind"],
+            "text": content["text"],
+            "html": content["html"],
+            "editable": editable,
+            "hint": content["hint"],
+            "mime_label": filesvc.type_label(node),
+            "size_text": content["size_text"],
+            "truncated": content["truncated"],
+            "version": sharesvc.content_version(content),
+        }
+    )
+
+
+@router.put("/share/{code}/files/{node_id}/content")
+async def share_save_content(
+    code: str,
+    node_id: int,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """访客保存内容（整份覆盖，仅 `edit` 模式）。
+
+    并发策略是**版本校验 + 冲突提示**：`body.version` 必须等于当前内容哈希，
+    否则返回 409 并带上最新 `version`，由前端提示「有人刚改过」。
+    不做实时协同，也不做字段级合并。
+    """
+    link = await sharesvc.resolve(db, code)
+    if link is None or not sharesvc.can_edit(link):
+        return json_err("NOT_FOUND", "链接不存在或已失效", 404)
+    if link.need_code and not _granted(request, link):
+        return json_err("FORBIDDEN", "请先输入提取码", 403)
+
+    node = await sharesvc.content_node(db, link, node_id)
+    if node is None:
+        return json_err("NOT_FOUND", "文件不存在", 404)
+
+    body = await _payload(request)
+    text = body.get("text")
+    html = body.get("html")
+    if not isinstance(text, str) and not isinstance(html, str):
+        return json_err("VALIDATION_ERROR", "内容必须是字符串", 422)
+
+    current = await filesvc.read_content(db, node)
+    current_version = sharesvc.content_version(current)
+    if body.get("version") != current_version:
+        return json_err(
+            "CONFLICT",
+            "这个文件刚被别人改过，请刷新后再保存",
+            409,
+            {"version": current_version},
+        )
+
+    content_kind = officesvc.detect_kind(node.name, node.mime)
+    if isinstance(html, str) and content_kind == officesvc.KIND_WORD:
+        result = await filesvc.write_content(db, node, "", html=html)
+    elif isinstance(text, str):
+        result = await filesvc.write_content(db, node, text)
+    else:
+        return json_err("VALIDATION_ERROR", "内容必须是字符串", 422)
+
+    fresh = await filesvc.read_content(db, node)
+    await sharesvc.touch(db, link)
+    return json_ok(
+        {
+            "ok": True,
+            "kind": content_kind,
+            "size": result["size"],
+            "size_text": result["size_text"],
+            "version": sharesvc.content_version(fresh),
+        }
+    )
 
 
 @router.get("/share/{code}/download/{node_id}")

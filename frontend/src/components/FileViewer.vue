@@ -6,8 +6,9 @@
  *   1. 右栏的「预览」只是瞄一眼，点它/点图片才打开本窗口；
  *   2. 窗口里图片可缩放、视频可播放，Office 与文本按"纸"渲染；
  *   3. **编辑必须由窗口里的「在线编辑」进入**——避免用户在右栏误触就改了文件；
- *   4. 保存是**整份重写**：Word 走受限富文本（字体/字号/颜色/对齐/列表都能留住），
- *      Excel / PPT / 文本仍是纯文本（它们的格式不在文本里），进入编辑时用黄条说明。
+ *   4. 保存是**整份重写**：Word 走受限富文本（字体/字号/颜色/高亮/对齐/列表/
+ *      缩进/行距都能留住），Excel / PPT / 文本仍是纯文本（表格的格式不在文本里），
+ *      进入编辑时用黄条说明。
  *
  * 四种可编辑类型的编辑面各不相同：
  *   - word：一张白纸（contenteditable）+ 格式工具栏，保存的是受限 HTML；
@@ -52,6 +53,17 @@ const props = defineProps({
    * 只在 `open` 变 true 的那一次生效，父组件关闭窗口时应把它复位成 false。
    */
   initialEditing: { type: Boolean, default: false },
+  /**
+   * 自定义保存实现（公开分享页用）。
+   *
+   * 传入时替代登录态的 `driveApi.saveContent(id, payload)`；签名是
+   * `(payload) => Promise<{size, size_text, ...}>`，`payload` 与登录态一致
+   * （Word 为 `{html}`，其它为纯文本字符串）。返回的额外字段（如 `version`）
+   * 会原样出现在 `saved` 事件里，父组件据此更新版本令牌。
+   */
+  saveHandler: { type: Function, default: null },
+  /** 是否显示「下载」按钮（访客编辑链接不给下载入口）。 */
+  showDownload: { type: Boolean, default: true },
 })
 
 const emit = defineEmits(['close', 'saved'])
@@ -74,6 +86,9 @@ const wordText = ref('')
 const wordCount = computed(() => (wordText.value || '').replace(/\s+/g, '').length)
 /** Excel 的二维矩阵。 */
 const matrix = ref([['']])
+/** Excel 公式栏草稿：与当前单元格内容同步，回车提交到矩阵。 */
+const formulaDraft = ref('')
+const formulaEl = ref(null)
 /** PPT 的页数组。 */
 const slides = ref([])
 /** 图片缩放：`'fit'` 表示适应窗口，数字表示相对原始像素的倍率。 */
@@ -145,6 +160,7 @@ const EXEC_COMMANDS = [
   'formatBlock',
   'fontName',
   'foreColor',
+  'hiliteColor',
   'removeFormat',
   'undo',
   'redo',
@@ -214,6 +230,39 @@ const WORD_COLORS = [
   { label: '绿', value: '#3d8a5a' },
   { label: '蓝', value: '#2b6cb0' },
 ]
+
+/**
+ * 文字高亮的可选色。
+ *
+ * 必须与后端 `office.HIGHLIGHT_PALETTE` 一一对应：Word 的 `w:highlight`
+ * 只有 16 种枚举色，给用户任意 RGB 也存不进去，反而会造成"选了别的色、
+ * 读回变成最近色"的困惑。这里的 `value` 就是 docx 里能精确往返的色值。
+ */
+const WORD_HIGHLIGHTS = [
+  { label: '黄', value: '#ffff00' },
+  { label: '亮绿', value: '#00ff00' },
+  { label: '青', value: '#00ffff' },
+  { label: '粉', value: '#ff00ff' },
+  { label: '蓝', value: '#0000ff' },
+  { label: '红', value: '#ff0000' },
+  { label: '深蓝', value: '#000080' },
+  { label: '青绿', value: '#008080' },
+  { label: '深绿', value: '#008000' },
+  { label: '紫', value: '#800080' },
+  { label: '深红', value: '#800000' },
+  { label: '橄榄', value: '#808000' },
+  { label: '灰', value: '#808080' },
+  { label: '浅灰', value: '#c0c0c0' },
+  { label: '黑', value: '#000000' },
+  { label: '白', value: '#ffffff' },
+]
+
+/** 段落缩进步长（pt）：与后端 `_clean_length` 的取值范围（0–400pt）配套。 */
+const INDENT_STEP_PT = 24
+const INDENT_MAX_PT = 240
+
+/** 行距可选倍数（与后端 `_clean_line_height` 的 0.9–3 配套）。 */
+const WORD_LINE_HEIGHTS = [1, 1.15, 1.5, 2]
 
 const WORD_ZOOMS = [
   { value: '100', label: '100%' },
@@ -365,6 +414,13 @@ const activeCell = ref({ row: 0, col: 0 })
 const selectionAnchor = ref({ row: 0, col: 0 })
 const selectionFocus = ref({ row: 0, col: 0 })
 /**
+ * 选区类型：`cell`（矩形）/ `row`（整行）/ `col`（整列）。
+ *
+ * 只影响两件事：表头高亮样式，以及「插入/删除行列」作用于**选区**还是**光标格**。
+ * 点任意单元格或键盘导航会立即回到 `cell`。
+ */
+const selectionMode = ref('cell')
+/**
  * 单元格是否处于"文字编辑"态。
  *
  * 表格软件有"选中格"和"编辑中"两种状态：选中时方向键移动光标格，编辑时方向键移光标。
@@ -410,6 +466,22 @@ const sheetSelectionSize = computed(() => ({
   cols: sheetRegion.value.right - sheetRegion.value.left + 1,
 }))
 
+/** 整行选区提示（单行不显示区间）。 */
+const rowSelectionLabel = computed(() => {
+  const { top, bottom } = sheetRegion.value
+  return bottom > top
+    ? `第 ${top + 1}–${bottom + 1} 行（${bottom - top + 1} 行）`
+    : `第 ${top + 1} 行`
+})
+
+/** 整列选区提示（单列不显示区间）。 */
+const colSelectionLabel = computed(() => {
+  const { left, right } = sheetRegion.value
+  return right > left
+    ? `${columnName(left)}–${columnName(right)} 列（${right - left + 1} 列）`
+    : `${columnName(left)} 列`
+})
+
 /** 当前单元格地址（A1 形式）。 */
 const activeCellLabel = computed(() => `${columnName(activeCell.value.col)}${activeCell.value.row + 1}`)
 
@@ -454,6 +526,30 @@ function isActiveCell(rowIndex, colIndex) {
 }
 
 /**
+ * 行号表头是否处于选中态（整行选择时高亮整列表头）。
+ * @param {number} rowIndex 行号
+ * @returns {boolean} 是否选中
+ */
+function isRowSelected(rowIndex) {
+  const region = sheetRegion.value
+  return (
+    selectionMode.value === 'row' && rowIndex >= region.top && rowIndex <= region.bottom
+  )
+}
+
+/**
+ * 列标表头是否处于选中态（整列选择时高亮整行表头）。
+ * @param {number} colIndex 列号
+ * @returns {boolean} 是否选中
+ */
+function isColSelected(colIndex) {
+  const region = sheetRegion.value
+  return (
+    selectionMode.value === 'col' && colIndex >= region.left && colIndex <= region.right
+  )
+}
+
+/**
  * 保证某个坐标落在**已物化**的矩阵里（补行补列）。
  *
  * 网格是"矩阵 + 虚拟空行空列"拼出来的（`gridRows = 矩阵行数 + 2`、
@@ -495,6 +591,7 @@ function selectCell(rowIndex, colIndex, options = {}) {
   const col = Math.max(0, colIndex)
   ensureSheetCapacity(row, col)
   activeCell.value = { row, col }
+  selectionMode.value = 'cell'
   if (options.extend) {
     selectionFocus.value = { row, col }
   } else {
@@ -517,6 +614,7 @@ function onCellFocus(rowIndex, colIndex) {
   // 程序化聚焦（键盘导航/Shift+扩展）时目标就是当前选区角，不能把锚点重置掉
   const keepRegion = selectionFocus.value.row === rowIndex && selectionFocus.value.col === colIndex
   activeCell.value = { row: rowIndex, col: colIndex }
+  selectionMode.value = 'cell'
   cellEditing.value = false
   pendingSheetSnapshot = sheetSnapshot()
   if (keepRegion) return
@@ -535,6 +633,66 @@ function onCellDblClick() {
 }
 
 /**
+ * 选择表头前先让当前焦点（公式栏 / 单元格）提交并退出编辑。
+ *
+ * 必须先失焦再改 `activeCell`：公式栏的 blur 会把草稿写回"当前格"，
+ * 若顺序反了，草稿会被写进刚选中的新行/新列。
+ */
+function blurActiveInput() {
+  if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+}
+
+/**
+ * 选中整行（点行号；Shift+点行号 从锚点扩选）。
+ *
+ * @param {number} rowIndex 行号（0 起）
+ * @param {boolean} [extend] 是否保持锚点做连续选择
+ */
+function selectRow(rowIndex, extend = false) {
+  blurActiveInput()
+  const row = Math.max(0, Math.min(rowIndex, gridRows.value - 1))
+  const anchorRow = extend ? selectionAnchor.value.row : row
+  selectionMode.value = 'row'
+  selectionAnchor.value = { row: anchorRow, col: 0 }
+  selectionFocus.value = { row, col: Math.max(0, gridCols.value - 1) }
+  activeCell.value = { row, col: 0 }
+  cellEditing.value = false
+  pendingSheetSnapshot = sheetSnapshot()
+}
+
+/**
+ * 选中整列（点列标；Shift+点列标 从锚点扩选）。
+ *
+ * @param {number} colIndex 列号（0 起）
+ * @param {boolean} [extend] 是否保持锚点做连续选择
+ */
+function selectCol(colIndex, extend = false) {
+  blurActiveInput()
+  const col = Math.max(0, Math.min(colIndex, gridCols.value - 1))
+  const anchorCol = extend ? selectionAnchor.value.col : col
+  selectionMode.value = 'col'
+  selectionAnchor.value = { row: 0, col: anchorCol }
+  selectionFocus.value = { row: Math.max(0, gridRows.value - 1), col }
+  activeCell.value = { row: 0, col }
+  cellEditing.value = false
+  pendingSheetSnapshot = sheetSnapshot()
+}
+
+/** 点左上角：选中整张表（只做选区高亮，不会让"删除行列"误删全表）。 */
+function selectAll() {
+  blurActiveInput()
+  selectionMode.value = 'cell'
+  selectionAnchor.value = { row: 0, col: 0 }
+  selectionFocus.value = {
+    row: Math.max(0, gridRows.value - 1),
+    col: Math.max(0, gridCols.value - 1),
+  }
+  activeCell.value = { row: 0, col: 0 }
+  cellEditing.value = false
+  pendingSheetSnapshot = sheetSnapshot()
+}
+
+/**
  * 单元格输入：第一次输入时把暂存快照压入撤销栈，然后写矩阵。
  * @param {number} rowIndex 行号
  * @param {number} colIndex 列号
@@ -546,8 +704,63 @@ function onCellInput(rowIndex, colIndex, value) {
     pendingSheetSnapshot = null
   }
   cellEditing.value = true
+  selectionMode.value = 'cell'
   activeCell.value = { row: rowIndex, col: colIndex }
   setCell(rowIndex, colIndex, value)
+}
+
+/**
+ * 公式栏同步：活动单元格内容变化时刷新草稿。
+ *
+ * 公式栏自己获得焦点时不覆盖，否则用户正在输入的内容会被格子里同步过来的旧值打断。
+ * `flush: 'post'` 保证在 DOM 更新后再读 `document.activeElement`。
+ */
+watch(
+  activeCellContent,
+  (value) => {
+    if (document.activeElement !== formulaEl.value) formulaDraft.value = value
+  },
+  { flush: 'post' },
+)
+
+/** 回车提交后光标下移时，短暂屏蔽 blur，避免旧值被写进新选中的单元格。 */
+let skipFormulaBlur = false
+
+/** 把草稿写回当前单元格（与直接编辑格子走同一条 `setCell` 路径）。 */
+function commitFormula(moveDown) {
+  if (kind.value !== 'excel') return
+  const value = formulaDraft.value
+  if (value !== activeCellContent.value) {
+    if (pendingSheetSnapshot) {
+      commitSheetSnapshot(pendingSheetSnapshot)
+      pendingSheetSnapshot = null
+    }
+    setCell(activeCell.value.row, activeCell.value.col, value)
+  }
+  if (moveDown) {
+    // 回车后光标下移一格；这一路会触发 blur，但它不再是一次「另一次提交」，
+    // 否则刚提交的公式会被写进下一格（活动格此时已经变了）。
+    skipFormulaBlur = true
+    selectCell(activeCell.value.row + 1, activeCell.value.col)
+    nextTick(() => {
+      formulaDraft.value = activeCellContent.value
+      skipFormulaBlur = false
+    })
+  } else {
+    formulaDraft.value = activeCellContent.value
+  }
+}
+
+/** 公式栏失焦：提交当前草稿（回车导致的失焦已由 `skipFormulaBlur` 接管）。 */
+function onFormulaBlur() {
+  if (skipFormulaBlur) return
+  commitFormula(false)
+}
+
+/** Esc：放弃公式栏里的临时输入，恢复成单元格原值。 */
+function syncFormulaFromCell() {
+  formulaDraft.value = activeCellContent.value
+  formulaEl.value?.blur()
 }
 
 /** 当前矩阵的深拷贝（快照）。 */
@@ -595,6 +808,7 @@ function clampActiveCell() {
   const row = Math.max(0, Math.min(activeCell.value.row, Math.max(0, matrix.value.length - 1)))
   const col = Math.max(0, activeCell.value.col)
   activeCell.value = { row, col }
+  selectionMode.value = 'cell'
   selectionAnchor.value = { row, col }
   selectionFocus.value = { row, col }
 }
@@ -610,75 +824,94 @@ function lastUsedColIndex() {
   return last
 }
 
-/** 在当前行**上方**插入一空行（光标停在新行）。 */
+/** 在当前行**上方**插入空行（整行选区时插入等量行；光标停在新行）。 */
 function insertRow() {
   commitSheetSnapshot(sheetSnapshot())
-  const index = activeCell.value.row
+  const region = sheetRegion.value
+  const rowMode = selectionMode.value === 'row'
+  const index = rowMode ? region.top : activeCell.value.row
+  const count = rowMode ? region.bottom - region.top + 1 : 1
   while (matrix.value.length <= index) matrix.value.push([])
-  matrix.value.splice(index, 0, new Array(Math.max(1, gridCols.value)).fill(''))
-  activeCell.value = { row: index, col: activeCell.value.col }
+  const blank = new Array(Math.max(1, gridCols.value)).fill('')
+  matrix.value.splice(index, 0, ...Array.from({ length: count }, () => [...blank]))
+  selectionMode.value = 'cell'
+  activeCell.value = { row: index, col: rowMode ? 0 : activeCell.value.col }
   selectionAnchor.value = { ...activeCell.value }
   selectionFocus.value = { ...activeCell.value }
   pendingSheetSnapshot = sheetSnapshot()
   nextTick(() => cellInput(index, activeCell.value.col)?.focus())
 }
 
-/** 删除当前行（至少保留 1 行）。 */
+/** 删除当前行；整行选区时删除选区内的所有行（至少保留 1 行）。 */
 function deleteRow() {
-  const index = activeCell.value.row
-  if (index >= matrix.value.length) {
+  const rowMode = selectionMode.value === 'row'
+  const region = sheetRegion.value
+  const start = rowMode ? region.top : activeCell.value.row
+  if (start >= matrix.value.length) {
     toast.push({ message: '这一行没有内容，无需删除', tone: 'warn' })
     return
   }
-  if (matrix.value.length <= 1) {
+  const requested = rowMode ? region.bottom - region.top + 1 : 1
+  let count = Math.min(requested, matrix.value.length - start)
+  if (matrix.value.length - count < 1) count = matrix.value.length - 1
+  if (count <= 0) {
     toast.push({ message: '至少保留 1 行', tone: 'warn' })
     return
   }
   commitSheetSnapshot(sheetSnapshot())
-  matrix.value.splice(index, 1)
+  matrix.value.splice(start, count)
   if (!matrix.value.length) matrix.value.push([])
+  selectionMode.value = 'cell'
+  activeCell.value = { row: Math.min(start, matrix.value.length - 1), col: rowMode ? 0 : activeCell.value.col }
   clampActiveCell()
   pendingSheetSnapshot = sheetSnapshot()
   nextTick(() => cellInput(activeCell.value.row, activeCell.value.col)?.focus())
 }
 
-/** 在当前列**左侧**插入一空列（光标停在新列）。 */
+/** 在当前列**左侧**插入空列（整列选区时插入等量列；光标停在新列）。 */
 function insertCol() {
   commitSheetSnapshot(sheetSnapshot())
-  const index = activeCell.value.col
-  const width = Math.max(gridCols.value, index + 1)
+  const region = sheetRegion.value
+  const colMode = selectionMode.value === 'col'
+  const index = colMode ? region.left : activeCell.value.col
+  const count = colMode ? region.right - region.left + 1 : 1
+  const width = Math.max(gridCols.value, index + count)
   matrix.value = matrix.value.map((row) => {
     const cells = [...row]
     while (cells.length < width) cells.push('')
-    cells.splice(index, 0, '')
+    cells.splice(index, 0, ...new Array(count).fill(''))
     return cells
   })
-  activeCell.value = { row: activeCell.value.row, col: index }
+  selectionMode.value = 'cell'
+  activeCell.value = { row: colMode ? 0 : activeCell.value.row, col: index }
   selectionAnchor.value = { ...activeCell.value }
   selectionFocus.value = { ...activeCell.value }
   pendingSheetSnapshot = sheetSnapshot()
   nextTick(() => cellInput(activeCell.value.row, index)?.focus())
 }
 
-/** 删除当前列（右侧还有内容时才允许，避免"删了个空列还提示成功"）。 */
+/** 删除当前列；整列选区时删除选区内所有列（右侧还有内容时才允许）。 */
 function deleteCol() {
-  const index = activeCell.value.col
-  if (index > lastUsedColIndex()) {
+  const colMode = selectionMode.value === 'col'
+  const region = sheetRegion.value
+  const start = colMode ? region.left : activeCell.value.col
+  if (start > lastUsedColIndex()) {
     toast.push({ message: '这一列没有内容，无需删除', tone: 'warn' })
     return
   }
+  const requested = colMode ? region.right - region.left + 1 : 1
   commitSheetSnapshot(sheetSnapshot())
   matrix.value = matrix.value.map((row) => {
     const cells = [...row]
-    if (index < cells.length) cells.splice(index, 1)
+    if (start < cells.length) cells.splice(start, Math.min(requested, cells.length - start))
     // 每行至少留一格，别产出长度 0 的行（模板与序列化都假定行至少有一列）
     return cells.length ? cells : ['']
   })
-  activeCell.value = { row: activeCell.value.row, col: index }
-  selectionAnchor.value = { ...activeCell.value }
-  selectionFocus.value = { ...activeCell.value }
+  selectionMode.value = 'cell'
+  activeCell.value = { row: colMode ? 0 : activeCell.value.row, col: start }
+  clampActiveCell()
   pendingSheetSnapshot = sheetSnapshot()
-  nextTick(() => cellInput(activeCell.value.row, index)?.focus())
+  nextTick(() => cellInput(activeCell.value.row, start)?.focus())
 }
 
 /**
@@ -758,6 +991,7 @@ function onSheetPaste(event) {
     cells.forEach((cell, colOffset) => setCell(start.row + rowOffset, start.col + colOffset, cell))
   })
   ensureSheetCapacity(start.row + lines.length - 1, start.col + widest - 1)
+  selectionMode.value = 'cell'
   selectionAnchor.value = start
   selectionFocus.value = { row: start.row + lines.length - 1, col: start.col + widest - 1 }
   cellEditing.value = false
@@ -1309,6 +1543,100 @@ function applyColor(color) {
   exec('foreColor', color)
 }
 
+/**
+ * 当前选区覆盖的块级元素（段落 / 标题 / 列表项）。
+ *
+ * 缩进与行距是**段落属性**，不是字符属性：只对选中的整段生效，
+ * 因此这里返回的是块元素而不是行内 span。
+ *
+ * @returns {HTMLElement[]} 文档顺序的块元素
+ */
+function selectedBlocks() {
+  const element = docEl.value
+  const selection = window.getSelection()
+  if (!element || !selection || !selection.rangeCount) return []
+  const range = selection.getRangeAt(0)
+  const nodes = element.querySelectorAll('p,div,h1,h2,h3,li')
+  return Array.from(nodes).filter((node) => {
+    if (typeof range.intersectsNode === 'function') return range.intersectsNode(node)
+    return node.contains(range.startContainer) || node.contains(range.endContainer)
+  })
+}
+
+/**
+ * 增加 / 减少段落缩进（按 24pt 步进，0–240pt）。
+ *
+ * 为什么不直接 `execCommand('indent')`：Chrome 会产出 `<blockquote>` 或
+ * `margin-left:40px`，前者不在后端白名单里（保存即丢），后者单位不固定。
+ * 这里直接写 `margin-left:Npt`，与后端 `_clean_length` 的 pt 口径严格一致。
+ *
+ * @param {number} delta +1 = 增加一级，-1 = 减少一级
+ */
+function adjustIndent(delta) {
+  if (!docEl.value) return
+  restoreSelection()
+  const blocks = selectedBlocks()
+  if (!blocks.length) {
+    toast.push({ message: '先把光标放到要缩进的段落', tone: 'warn' })
+    return
+  }
+  for (const block of blocks) {
+    const raw = block.style.marginLeft || ''
+    const current = raw.endsWith('px')
+      ? (Number.parseFloat(raw) || 0) * 0.75
+      : Number.parseFloat(raw) || 0
+    const next = Math.min(INDENT_MAX_PT, Math.max(0, current + delta * INDENT_STEP_PT))
+    if (next > 0) block.style.marginLeft = `${next}pt`
+    else block.style.removeProperty('margin-left')
+  }
+  syncDraft()
+  refreshMarks()
+  // 直接改 DOM 样式不进浏览器的撤销栈，因此不增加 undoDepth（避免"撤销按钮亮着却撤不掉"）
+}
+
+/**
+ * 设置段落行距（无单位倍数，docx 侧是倍数行距）。
+ * @param {number} value 1 / 1.15 / 1.5 / 2
+ */
+function applyLineHeight(value) {
+  if (!docEl.value || !value) return
+  restoreSelection()
+  const blocks = selectedBlocks()
+  if (!blocks.length) return
+  for (const block of blocks) block.style.lineHeight = String(value)
+  syncDraft()
+  refreshMarks()
+  // 同缩进：直接改样式不进浏览器撤销栈，不增加 undoDepth
+}
+
+/** 行距下拉的 change 处理：应用后复位成占位项（一次性动作）。 */
+function onLineHeightChange(event) {
+  const value = Number(event.target.value)
+  if (value) applyLineHeight(value)
+  event.target.value = ''
+}
+
+/**
+ * 设置文字高亮。
+ *
+ * `hiliteColor` 在 `styleWithCSS` 模式下产出 `background-color: #rrggbb` 的 span，
+ * 与后端新增的 `background-color` 白名单对应；`transparent` 表示清除高亮
+ * （后端 `_clean_color` 会丢弃它，docx 里就是没有高亮）。
+ *
+ * @param {string} color `#rrggbb` 或 `transparent`
+ */
+function applyHighlight(color) {
+  if (!color) return
+  exec('hiliteColor', color)
+}
+
+/** 高亮下拉的 change 处理：应用后复位。 */
+function onHighlightChange(event) {
+  const value = event.target.value
+  if (value) applyHighlight(value)
+  event.target.value = ''
+}
+
 /** 工具栏选区状态变化时的入口（编辑态才接管 document 事件）。 */
 function bindSelectionWatcher() {
   document.addEventListener('selectionchange', onSelectionChange)
@@ -1373,11 +1701,13 @@ async function startEdit() {
     activeCell.value = { row: 0, col: 0 }
     selectionAnchor.value = { row: 0, col: 0 }
     selectionFocus.value = { row: 0, col: 0 }
+    selectionMode.value = 'cell'
     cellEditing.value = false
     colWidths.value = {}
     sheetUndo.value = []
     sheetRedo.value = []
     pendingSheetSnapshot = null
+    formulaDraft.value = cellValue(0, 0)
   } else if (kind.value === 'ppt') {
     slides.value = parseSlides(text).map((slide) => ({ title: slide.title, bullets: [...slide.bullets] }))
   } else if (kind.value === 'word') {
@@ -1420,11 +1750,13 @@ async function cancelEdit() {
 async function save() {
   if (!props.file || saving.value) return
   saving.value = true
+  /** 登录态走 driveApi，分享页走自定义 handler。 */
+  const persist = props.saveHandler || ((payload) => driveApi.saveContent(props.file.id, payload))
   try {
     if (kind.value === 'word') {
       // 先同步一次：用户可能刚打完字就点了保存（input 事件已经同步过，这里是兜底）
       syncDraft()
-      const result = await driveApi.saveContent(props.file.id, { html: draftHtml.value })
+      const result = await persist({ html: draftHtml.value })
       editing.value = false
       toast.success('已保存')
       emit('saved', {
@@ -1432,14 +1764,20 @@ async function save() {
         text: wordText.value,
         size_text: result.size_text,
         size: result.size,
+        version: result.version,
       })
       return
     }
     const text = payloadText()
-    const result = await driveApi.saveContent(props.file.id, text)
+    const result = await persist(text)
     editing.value = false
     toast.success('已保存')
-    emit('saved', { text, size_text: result.size_text, size: result.size })
+    emit('saved', {
+      text,
+      size_text: result.size_text,
+      size: result.size,
+      version: result.version,
+    })
   } catch (error) {
     // 失败保持编辑态：草稿还在，用户可以重试或自己复制出去
     toast.error(error)
@@ -1495,11 +1833,13 @@ function reset() {
   activeCell.value = { row: 0, col: 0 }
   selectionAnchor.value = { row: 0, col: 0 }
   selectionFocus.value = { row: 0, col: 0 }
+  selectionMode.value = 'cell'
   cellEditing.value = false
   colWidths.value = {}
   sheetUndo.value = []
   sheetRedo.value = []
   pendingSheetSnapshot = null
+  formulaDraft.value = ''
   stopColResize()
   natural.value = { w: 0, h: 0 }
   mediaFailed.value = false
@@ -1612,7 +1952,7 @@ onBeforeUnmount(() => {
               >
                 <Icon name="pencil" :size="14" />在线编辑
               </button>
-              <a class="btn btn--ghost btn--sm" :href="driveApi.downloadUrl(file.id)">
+              <a v-if="showDownload" class="btn btn--ghost btn--sm" :href="driveApi.downloadUrl(file.id)">
                 <Icon name="download" :size="14" />下载
               </a>
             </template>
@@ -1938,7 +2278,42 @@ onBeforeUnmount(() => {
 
               <span class="viewer__tool-sep" aria-hidden="true"></span>
 
-              <!-- ⑧ 字体颜色 / 清除格式 -->
+              <!-- ⑧ 段落缩进 / 行距（块级样式，落成 docx 的 left_indent / line_spacing） -->
+              <button
+                type="button"
+                class="viewer__tool-btn viewer__tool-btn--text"
+                title="增加段落缩进（24pt）"
+                aria-label="增加缩进"
+                @mousedown.prevent
+                @click="adjustIndent(1)"
+              >
+                缩进+
+              </button>
+              <button
+                type="button"
+                class="viewer__tool-btn viewer__tool-btn--text"
+                title="减少段落缩进（24pt）"
+                aria-label="减少缩进"
+                @mousedown.prevent
+                @click="adjustIndent(-1)"
+              >
+                缩进−
+              </button>
+              <select
+                class="viewer__tool-select viewer__tool-select--line"
+                aria-label="行距"
+                title="行距"
+                @change="onLineHeightChange($event)"
+              >
+                <option value="">行距</option>
+                <option v-for="item in WORD_LINE_HEIGHTS" :key="`lh-${item}`" :value="item">
+                  {{ item }} 倍
+                </option>
+              </select>
+
+              <span class="viewer__tool-sep" aria-hidden="true"></span>
+
+              <!-- ⑨ 字体颜色 / 文字高亮 / 清除格式 -->
               <span class="viewer__tool-colors" role="group" aria-label="字体颜色">
                 <button
                   v-for="color in WORD_COLORS"
@@ -1953,6 +2328,24 @@ onBeforeUnmount(() => {
                   @click="applyColor(color.value)"
                 ></button>
               </span>
+
+              <select
+                class="viewer__tool-select viewer__tool-select--highlight"
+                aria-label="文字高亮"
+                title="文字高亮"
+                :disabled="!isCommandEnabled('hiliteColor')"
+                @change="onHighlightChange($event)"
+              >
+                <option value="">高亮</option>
+                <option
+                  v-for="item in WORD_HIGHLIGHTS"
+                  :key="`hl-${item.value}`"
+                  :value="item.value"
+                >
+                  高亮：{{ item.label }}
+                </option>
+                <option value="transparent">清除高亮</option>
+              </select>
 
               <button
                 type="button"
@@ -2003,10 +2396,22 @@ onBeforeUnmount(() => {
           <!-- Excel 编辑：真表格（每格一个 input，落库是 TSV） -->
           <div v-else-if="editing && kind === 'excel'" class="viewer__scroll viewer__scroll--sheet">
             <div class="viewer__sheet-tools">
-              <!-- 当前单元格地址 + 内容（长文本被列宽截断时，这里是唯一能看全的地方） -->
+              <!-- 当前单元格地址 + 公式栏（以 = 开头的内容会写成 Excel 公式） -->
               <span class="viewer__cell-pill" :title="`当前单元格 ${activeCellLabel}`">
                 <span class="viewer__cell-ref mono">{{ activeCellLabel }}</span>
-                <span class="viewer__cell-preview truncate">{{ activeCellContent || '空白单元格' }}</span>
+                <span class="viewer__formula-fx" aria-hidden="true">fx</span>
+                <input
+                  ref="formulaEl"
+                  v-model="formulaDraft"
+                  class="viewer__formula-input"
+                  type="text"
+                  spellcheck="false"
+                  :aria-label="`公式栏：${activeCellLabel}`"
+                  placeholder="输入内容；以 = 开头作为公式，如 =SUM(A1:A5)"
+                  @keydown.enter.prevent="commitFormula(true)"
+                  @keydown.esc.prevent="syncFormulaFromCell"
+                  @blur="onFormulaBlur"
+                />
               </span>
 
               <span class="viewer__sheet-tools-sep" aria-hidden="true"></span>
@@ -2071,8 +2476,15 @@ onBeforeUnmount(() => {
                 删除列
               </button>
 
+              <span v-if="selectionMode === 'row'" class="meta viewer__sheet-selection">
+                已选 {{ rowSelectionLabel }}
+              </span>
+              <span v-else-if="selectionMode === 'col'" class="meta viewer__sheet-selection">
+                已选 {{ colSelectionLabel }}
+              </span>
+
               <span class="viewer__toolbar-gap"></span>
-              <span class="meta">Enter/Tab 移动 · Esc 退出编辑 · Shift+点击选区域</span>
+              <span class="meta">Enter/Tab 移动 · Esc 退出编辑 · Shift+点击选区域 · 点行号/列标选中整行整列</span>
             </div>
 
             <div
@@ -2089,22 +2501,45 @@ onBeforeUnmount(() => {
                 </colgroup>
                 <thead>
                   <tr>
-                    <th class="viewer__sheet-corner"></th>
-                    <th v-for="col in gridCols" :key="`h${col}`" class="viewer__sheet-col">
+                    <th
+                      class="viewer__sheet-corner"
+                      title="全选"
+                      aria-label="全选"
+                      @mousedown.prevent
+                      @click="selectAll"
+                    ></th>
+                    <th
+                      v-for="col in gridCols"
+                      :key="`h${col}`"
+                      class="viewer__sheet-col"
+                      :class="{ 'viewer__sheet-head--selected': isColSelected(col - 1) }"
+                      :title="`选中第 ${columnName(col - 1)} 列（Shift+点击可扩选）`"
+                      @mousedown.prevent
+                      @click="selectCol(col - 1, $event.shiftKey)"
+                    >
                       {{ columnName(col - 1) }}
                       <!-- 列宽热区：8px，拖动改列宽（仅视图，不落库） -->
                       <span
                         class="viewer__col-grip"
                         role="separator"
                         aria-label="拖动调整列宽"
-                        @mousedown.prevent="startColResize(col - 1, $event)"
+                        @mousedown.prevent.stop="startColResize(col - 1, $event)"
+                        @click.stop
                       ></span>
                     </th>
                   </tr>
                 </thead>
                 <tbody>
                   <tr v-for="row in gridRows" :key="`r${row}`">
-                    <th class="viewer__sheet-rowno">{{ row }}</th>
+                    <th
+                      class="viewer__sheet-rowno"
+                      :class="{ 'viewer__sheet-head--selected': isRowSelected(row - 1) }"
+                      :title="`选中第 ${row} 行（Shift+点击可扩选）`"
+                      @mousedown.prevent
+                      @click="selectRow(row - 1, $event.shiftKey)"
+                    >
+                      {{ row }}
+                    </th>
                     <td
                       v-for="col in gridCols"
                       :key="`c${row}-${col}`"
@@ -2133,7 +2568,9 @@ onBeforeUnmount(() => {
             </div>
 
             <!-- 明确交代什么存、什么不存：列宽/选区/撤销都是视图状态 -->
-            <p class="viewer__sheet-note">内容会保存；列宽、选区、撤销记录这类视图状态不保存</p>
+            <p class="viewer__sheet-note">
+              内容会保存；以 = 开头的内容保存为 Excel 公式（由 Excel/WPS 打开时计算）；列宽、选区、撤销记录不保存
+            </p>
           </div>
 
           <!-- PPT 编辑：一页一张卡片 -->
@@ -2484,6 +2921,14 @@ onBeforeUnmount(() => {
   min-width: 78px;
 }
 
+.viewer__tool-select--line {
+  min-width: 66px;
+}
+
+.viewer__tool-select--highlight {
+  min-width: 92px;
+}
+
 /* 字号微调：两个按钮夹一个当前值，值要等宽居中，否则输入时整条工具栏会抖 */
 .viewer__size-box {
   display: inline-flex;
@@ -2699,13 +3144,14 @@ onBeforeUnmount(() => {
   background: var(--color-border);
 }
 
-/* 当前单元格：地址 + 内容。内容会被列宽截断，这里是唯一能看全的位置 */
+/* 当前单元格：地址 + 公式栏（长内容在这里也能完整查看与编辑） */
 .viewer__cell-pill {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  min-width: 0;
-  max-width: 320px;
+  flex: 0 1 460px;
+  min-width: 220px;
+  max-width: 460px;
   padding: 2px 8px;
   border: 1px solid var(--color-border);
   border-radius: 6px;
@@ -2720,10 +3166,29 @@ onBeforeUnmount(() => {
   color: var(--color-text);
 }
 
-.viewer__cell-preview {
+.viewer__formula-fx {
+  flex: 0 0 auto;
+  font-size: 10px;
+  font-weight: 700;
+  font-style: italic;
+  color: var(--color-text-faint);
+  user-select: none;
+}
+
+.viewer__formula-input {
+  flex: 1 1 auto;
   min-width: 0;
+  padding: 1px 0;
+  border: 0;
+  background: transparent;
+  outline: none;
   font-size: 11.5px;
-  color: var(--color-text-muted);
+  color: var(--color-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.viewer__formula-input::placeholder {
+  color: var(--color-text-faint);
 }
 
 .viewer__sheet-note {
@@ -2773,6 +3238,27 @@ onBeforeUnmount(() => {
 /* 列头要能挂拖拽热区 */
 .viewer__sheet-col {
   position: relative;
+}
+
+/* 行号 / 列标点一下就是整行 / 整列选择，光标示意可点 */
+.viewer__sheet-col,
+.viewer__sheet-rowno,
+.viewer__sheet-corner {
+  cursor: pointer;
+  user-select: none;
+}
+
+/* 表头选中态：与单元格选区同色，一眼能看出"整行/整列被选中" */
+.viewer__sheet-head--selected {
+  background: var(--color-success-bg);
+  color: var(--color-success);
+  font-weight: 600;
+}
+
+/* 整行/整列选择提示（插在行列插删按钮与快捷键提示之间） */
+.viewer__sheet-selection {
+  color: var(--color-success);
+  font-weight: 600;
 }
 
 /* 列宽热区：8px 宽，压在列头右边缘（一半悬在缝上，靠近就能抓到） */

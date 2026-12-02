@@ -18,9 +18,11 @@ import hashlib
 import mimetypes
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
-from sqlalchemy import func, select
+import anyio
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -311,36 +313,28 @@ async def search_nodes(
 
 
 async def counts(db: AsyncSession, owner_type: str, owner_id: int) -> dict[str, int]:
-    """未删除文件数 / 文件夹数 / 回收站条数。"""
+    """未删除文件数 / 文件夹数 / 回收站条数（一条条件聚合查询）。"""
+    live = FileNode.deleted_at.is_(None)
     rows = await db.execute(
-        select(FileNode.is_dir, func.count())
-        .where(
-            FileNode.owner_type == owner_type,
-            FileNode.owner_id == owner_id,
-            FileNode.deleted_at.is_(None),
-        )
-        .group_by(FileNode.is_dir)
+        select(
+            func.coalesce(
+                func.sum(case((live & FileNode.is_dir.is_(False), 1), else_=0)), 0
+            ),
+            func.coalesce(
+                func.sum(case((live & FileNode.is_dir.is_(True), 1), else_=0)), 0
+            ),
+            func.coalesce(
+                func.sum(case((FileNode.deleted_at.is_not(None), 1), else_=0)), 0
+            ),
+        ).where(FileNode.owner_type == owner_type, FileNode.owner_id == owner_id)
     )
-    files = 0
-    folders = 0
-    for is_dir, total in rows.all():
-        if is_dir:
-            folders = int(total)
-        else:
-            files = int(total)
-    trash = await db.execute(
-        select(func.count())
-        .select_from(FileNode)
-        .where(
-            FileNode.owner_type == owner_type,
-            FileNode.owner_id == owner_id,
-            FileNode.deleted_at.is_not(None),
-        )
-    )
+    files, folders, trash = rows.one()
+    files = int(files or 0)
+    folders = int(folders or 0)
     return {
         "files": files,
         "folders": folders,
-        "trash": int(trash.scalar_one() or 0),
+        "trash": int(trash or 0),
         "total": files + folders,
     }
 
@@ -615,7 +609,9 @@ async def upload(
     final_name = await unique_name(db, owner_type, owner_id, parent_id, filename or "未命名")
     store = storagesvc.get_storage()
     key = storagesvc.new_key(owner_type, owner_id, final_name)
-    written = store.save(data, key)
+    # 落盘与哈希都是阻塞 IO/CPU，放线程池，避免卡住事件循环
+    written = await anyio.to_thread.run_sync(store.save, data, key)
+    digest = await anyio.to_thread.run_sync(lambda: hashlib.sha256(data).hexdigest())
 
     node = FileNode(
         owner_type=owner_type,
@@ -625,7 +621,7 @@ async def upload(
         name=final_name,
         mime=guess_mime(final_name),
         size=written,
-        sha256=hashlib.sha256(data).hexdigest(),
+        sha256=digest,
         storage_key=key,
         created_by=created_by,
         created_at=app_time(),
@@ -638,7 +634,8 @@ async def upload(
     if mime.startswith("image/"):
         dst = f"thumbs/node-{node.id}.png"
         try:
-            if store.make_thumbnail(key, dst, THUMB_HEIGHT)[0]:
+            width = (await anyio.to_thread.run_sync(store.make_thumbnail, key, dst, THUMB_HEIGHT))[0]
+            if width:
                 node.thumb_key = dst
         except Exception:  # noqa: BLE001 - 缩略图失败不影响上传
             node.thumb_key = None
@@ -785,7 +782,9 @@ async def read_content(db: AsyncSession, node: FileNode) -> dict[str, Any]:
         )
 
     if kind == officesvc.KIND_TEXT:
-        raw, truncated = _read_stream(node.storage_key, CONTENT_READ_LIMIT)
+        raw, truncated = await anyio.to_thread.run_sync(
+            lambda: _read_stream(node.storage_key, CONTENT_READ_LIMIT)
+        )
         return _content_result(
             kind,
             raw.decode("utf-8", errors="replace"),
@@ -794,25 +793,25 @@ async def read_content(db: AsyncSession, node: FileNode) -> dict[str, Any]:
             truncated=truncated,
         )
 
-    raw, _ = _read_stream(node.storage_key)
+    raw, _ = await anyio.to_thread.run_sync(lambda: _read_stream(node.storage_key))
     try:
-        text = officesvc.extract_text(kind, raw)
+        text = await anyio.to_thread.run_sync(officesvc.extract_text, kind, raw)
     except AppError:
         # 扩展名与真实字节不一致时的兜底：用户可以把 docx 改名成 .md，
         # 此时按 MIME 再试一次，能读出来就按真实格式编辑。
         alternate = officesvc.detect_kind("", node.mime)
         if alternate and alternate != kind and alternate != officesvc.KIND_TEXT:
             try:
-                text = officesvc.extract_text(alternate, raw)
-                return _content_result(
-                    alternate, text, "", size_text, html=_safe_html(alternate, raw)
-                )
+                text = await anyio.to_thread.run_sync(officesvc.extract_text, alternate, raw)
+                html = await anyio.to_thread.run_sync(_safe_html, alternate, raw)
+                return _content_result(alternate, text, "", size_text, html=html)
             except AppError:
                 pass
         return _content_result(
             kind, "", HINT_CORRUPT, size_text, placeholder=True
         )
-    return _content_result(kind, text, "", size_text, html=_safe_html(kind, raw))
+    html = await anyio.to_thread.run_sync(_safe_html, kind, raw)
+    return _content_result(kind, text, "", size_text, html=html)
 
 
 def _safe_html(kind: str, raw: bytes) -> str:
@@ -866,9 +865,9 @@ async def write_content(
         raise AppError("VALIDATION_ERROR", HINT_UNSUPPORTED, 422)
 
     if kind == officesvc.KIND_WORD and html:
-        data = officesvc.build_docx_from_html(html)
+        data = await anyio.to_thread.run_sync(officesvc.build_docx_from_html, html)
     else:
-        data = officesvc.build_bytes(str(kind), text)
+        data = await anyio.to_thread.run_sync(officesvc.build_bytes, str(kind), text)
     if len(data) > CONTENT_WRITE_LIMIT:
         raise AppError("VALIDATION_ERROR", "内容过大，单次保存上限 8MB", 422)
 
@@ -881,12 +880,13 @@ async def write_content(
 
     store = storagesvc.get_storage()
     key = node.storage_key or storagesvc.new_key(owner_type, owner_id, node.name)
-    written = store.save(data, key)
+    written = await anyio.to_thread.run_sync(store.save, data, key)
+    digest = await anyio.to_thread.run_sync(lambda: hashlib.sha256(data).hexdigest())
 
     node.storage_key = key
     node.mime = officesvc.spec_of(str(kind))["mime"]
     node.size = written
-    node.sha256 = hashlib.sha256(data).hexdigest()
+    node.sha256 = digest
     node.updated_at = app_time()
     await db.flush()
     await quotasvc.add(
@@ -1025,7 +1025,9 @@ async def _copy_into(
 
     store = storagesvc.get_storage()
     if node.storage_key and store.exists(node.storage_key):
-        raw = b"".join(store.open_stream(node.storage_key))
+        raw = await anyio.to_thread.run_sync(
+            lambda: b"".join(store.open_stream(node.storage_key))
+        )
         copy = await upload(
             db,
             owner_type=node.owner_type,
@@ -1122,7 +1124,7 @@ async def purge(db: AsyncSession, node: FileNode, commit: bool = True) -> int:
                 db, item.owner_type, item.owner_id, int(item.size or 0), commit=False
             )
             if item.storage_key:
-                store.delete(item.storage_key)
+                await anyio.to_thread.run_sync(store.delete, item.storage_key)
         elif item.is_dir:
             await quotasvc.add(
                 db, item.owner_type, item.owner_id, 0, folder_delta=-1, commit=False
@@ -1152,7 +1154,7 @@ async def empty_trash(
         freed += int(node.size or 0)
         await quotasvc.purge(db, owner_type, owner_id, int(node.size or 0), commit=False)
         if node.storage_key:
-            store.delete(node.storage_key)
+            await anyio.to_thread.run_sync(store.delete, node.storage_key)
         await db.delete(node)
     # 回收站里的空文件夹一并清掉
     dirs = await db.execute(
@@ -1168,6 +1170,43 @@ async def empty_trash(
     await db.flush()
     if commit:
         await db.commit()
+    return freed
+
+
+async def purge_expired(db: AsyncSession, cutoff: datetime) -> int:
+    """清理 `deleted_at < cutoff` 的回收站节点，返回释放字节数。
+
+    与 `empty_trash` 的唯一差别是范围（保留期过期 vs 整个回收站）：
+    先按文件逐个释放配额与磁盘对象，再删掉回收站里的空文件夹行。
+    """
+    files = await db.execute(
+        select(FileNode).where(
+            FileNode.deleted_at.is_not(None),
+            FileNode.deleted_at < cutoff,
+            FileNode.is_dir.is_(False),
+        )
+    )
+    freed = 0
+    store = storagesvc.get_storage()
+    for node in files.scalars().all():
+        freed += int(node.size or 0)
+        await quotasvc.purge(
+            db, node.owner_type, node.owner_id, int(node.size or 0), commit=False
+        )
+        if node.storage_key:
+            await anyio.to_thread.run_sync(store.delete, node.storage_key)
+        await db.delete(node)
+    dirs = await db.execute(
+        select(FileNode).where(
+            FileNode.deleted_at.is_not(None),
+            FileNode.deleted_at < cutoff,
+            FileNode.is_dir.is_(True),
+        )
+    )
+    for node in dirs.scalars().all():
+        await db.delete(node)
+    await db.flush()
+    await db.commit()
     return freed
 
 
@@ -1284,16 +1323,16 @@ def _placeholder_thumbnail(height: int = THUMB_HEIGHT) -> bytes:
         return b""
 
 
-async def open_thumbnail(db: AsyncSession, node: FileNode) -> tuple[bytes, str]:
-    """读取节点缩略图字节（mime 固定 image/png）。
+def _load_thumbnail(node: FileNode) -> tuple[bytes, str] | None:
+    """同步读取/重建缩略图（在线程池里执行）。
 
     取图三级兜底，保证「有 thumb_key 就一定能出图」：
-    1. `thumbs/node-{id}.png` 存在 → 直接流式返回；
+    1. `thumbs/node-{id}.png` 存在 → 直接读回；
     2. 文件缺失（例如只复制了 SQLite 的测试环境）但源文件在 → 现场重建；
-    3. 源文件也不在 → 内存生成中性底图。
+    3. 源文件也不在 → 内存生成中性底图；连底图都失败时返回 `None`。
     """
     if not node.thumb_key:
-        raise NotFoundError("该文件没有缩略图")
+        return None
     store = storagesvc.get_storage()
     if store.exists(node.thumb_key):
         return b"".join(store.open_stream(node.thumb_key)), "image/png"
@@ -1301,9 +1340,17 @@ async def open_thumbnail(db: AsyncSession, node: FileNode) -> tuple[bytes, str]:
         if store.make_thumbnail(node.storage_key, node.thumb_key, THUMB_HEIGHT)[0]:
             return b"".join(store.open_stream(node.thumb_key)), "image/png"
     data = _placeholder_thumbnail()
-    if not data:
+    return (data, "image/png") if data else None
+
+
+async def open_thumbnail(db: AsyncSession, node: FileNode) -> tuple[bytes, str]:
+    """读取节点缩略图字节（mime 固定 image/png）。"""
+    if not node.thumb_key:
+        raise NotFoundError("该文件没有缩略图")
+    loaded = await anyio.to_thread.run_sync(_load_thumbnail, node)
+    if loaded is None:
         raise NotFoundError("缩略图文件缺失")
-    return data, "image/png"
+    return loaded
 
 
 async def image_nodes(db: AsyncSession) -> list[FileNode]:

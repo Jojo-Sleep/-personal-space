@@ -3,9 +3,9 @@
  * 分享链接卡：与 `spaces/detail.html` 的 `.link-card` 结构一致。
  *
  * 三件事在 R8 里变了：
- * 1. 链接文本**可点**（`<a href="/s/{code}" target="_blank">`）：演示域名
- *    `space.zhiyuan.dev` 不可解析，点它只能在**站内**打开 `/s/{code}` 这个公开页；
- *    所以 `href` 用站内路径而不是 `link.url`，`title` 里写清楚这层意思。
+ * 1. 链接文本**可点**（`<a href="/s/{code}" target="_blank">`）：展示与复制都用
+ *    `location.origin + /s/{code}`，保证复制出去就能打开；后端 `link.url` 仍是
+ *    演示占位域名 `space.zhiyuan.dev`（有测试锁定该口径），只取 `code` 拼真实地址。
  * 2. 需要提取码时把码显示出来 + 独立的「复制提取码」——只给创建者看，
  *    公开页永远拿不到 `access_code`（后端 `app/api/share.py` 的硬边界）。
  * 3.「编辑设置」不再是占位层，改成 `emit('edit', link)`，由父层开真弹窗。
@@ -14,6 +14,8 @@
  *
  * 复制动作优先 `navigator.clipboard`，不可用时回落到 `document.execCommand`。
  */
+import { computed } from 'vue'
+
 import Icon from './Icon.vue'
 
 const props = defineProps({
@@ -24,6 +26,15 @@ const props = defineProps({
 })
 
 const emit = defineEmits(['toggle', 'copy', 'copy-code', 'edit', 'delete'])
+
+/**
+ * 对外可打开的完整地址。
+ *
+ * 后端 `link.url` 是演示占位域名 `space.zhiyuan.dev`（不可解析，且有测试锁定该口径），
+ * 直接复制出去访客一定打不开。这里统一用**当前站点**拼公开页路径：
+ * 本地是 `http://localhost:8000/s/{code}`，部署后是真实域名 + `/s/{code}`。
+ */
+const publicUrl = computed(() => `${window.location.origin}/s/${props.link.code}`)
 
 /**
  * 把文本写进剪贴板。
@@ -48,10 +59,10 @@ async function writeClipboard(text) {
   }
 }
 
-/** 复制完整链接（`link.url`，不是站内路径）。 */
+/** 复制完整链接（当前站点可打开的地址，不是演示占位域名）。 */
 async function copyUrl() {
-  const ok = await writeClipboard(props.link.url)
-  emit('copy', ok ? props.link.url : '')
+  const ok = await writeClipboard(publicUrl.value)
+  emit('copy', ok ? publicUrl.value : '')
 }
 
 /** 复制提取码（只有 `need_code` 且码存在时才渲染这个按钮）。 */
@@ -76,8 +87,8 @@ async function copyCode() {
         :href="`/s/${link.code}`"
         target="_blank"
         rel="noopener"
-        title="演示域名不可解析，点击在站内预览；复制出去的是带 https:// 的完整地址"
-      >{{ link.url }}</a>
+        title="点击在站内打开；复制出去的是当前站点可直接访问的完整地址"
+      >{{ publicUrl }}</a>
       <button type="button" class="btn btn--ghost btn--sm" @click="copyUrl">复制链接</button>
     </div>
 

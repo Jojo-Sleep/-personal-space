@@ -6,9 +6,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import secrets
 from dataclasses import dataclass
 from datetime import timedelta
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,6 +23,7 @@ from app.models.share import (
     LINK_ACTIVE,
     LINK_DISABLED,
     MODE_DOWNLOAD,
+    MODE_EDIT,
     MODE_LABELS,
     MODE_PREVIEW,
     MODE_UPLOAD,
@@ -107,6 +110,11 @@ def download_allowed(link: ShareLink) -> bool:
     return link.mode == MODE_DOWNLOAD
 
 
+def can_edit(link: ShareLink) -> bool:
+    """访客是否可在线编辑（仅 `edit` 模式）。"""
+    return link.mode == MODE_EDIT
+
+
 def attempts_key(link: ShareLink, client_key: str) -> str:
     """提取码尝试计数的缓存键。"""
     return f"share:{link.code}:{client_key or '-'}"
@@ -173,6 +181,12 @@ async def create(
         raise AppError("VALIDATION_ERROR", "权限取值不合法", 422)
     if not space_id and not node_id:
         raise AppError("VALIDATION_ERROR", "请选择要分享的空间或文件", 422)
+    if mode == MODE_EDIT and node_id:
+        node = await db.get(FileNode, node_id)
+        if node is not None and node.is_dir:
+            raise AppError(
+                "VALIDATION_ERROR", "文件夹不支持在线编辑链接，请选择具体文件", 422
+            )
 
     code = new_code(code_prefix)
     while await get_by_code(db, code) is not None:
@@ -360,6 +374,7 @@ def mode_text(link: ShareLink) -> str:
         MODE_PREVIEW: "仅预览不可下载",
         MODE_DOWNLOAD: "可下载",
         MODE_UPLOAD: "对方仅可上传，看不到其他文件",
+        MODE_EDIT: "凭链接可在线编辑，保存即覆盖原文件",
     }.get(link.mode, link.mode)
 
 
@@ -426,6 +441,43 @@ async def browse_items(db: AsyncSession, link: ShareLink) -> list[filesvc.ItemVi
     return filesvc.build_items(db, nodes, counts_map)
 
 
+async def content_node(
+    db: AsyncSession, link: ShareLink, node_id: int
+) -> FileNode | None:
+    """该链接是否有权读写 `node_id` 的内容；无权返回 `None`。
+
+    范围规则：
+    - 单文件链接：只认 `link.node_id` 本身，目录/已删除一律不可用；
+    - 空间链接：只要节点仍属于该空间且未删除、不是目录即可。
+    不做「空间链接只能编辑根目录」的额外收窄——访客本来就拿到了整个空间的编辑权，
+    按 id 访问子目录里的文件不扩大任何权限。
+    """
+    if link.node_id is not None:
+        if int(link.node_id) != int(node_id):
+            return None
+    elif link.space_id is None:
+        return None
+
+    node = await db.get(FileNode, node_id)
+    if node is None or node.is_dir or node.deleted_at is not None:
+        return None
+    if link.node_id is None:
+        if node.owner_type != OWNER_SPACE or int(node.owner_id) != int(link.space_id or 0):
+            return None
+    return node
+
+
+def content_version(content: dict[str, Any]) -> str:
+    """内容版本令牌（`text` + `html` 的哈希）。
+
+    为什么不用 `updated_at`：演示时钟冻结在固定日期（`DEMO_MODE`），
+    保存后时间不会变，用它做乐观锁等于永远不冲突。内容哈希只依赖真实字节，
+    演示库与真实库行为一致。
+    """
+    raw = f"{content.get('text') or ''}\0{content.get('html') or ''}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
 async def ensure_link(db: AsyncSession, share_id: int) -> ShareLink:
     """按 id 取链接或抛 404。"""
     link = await db.get(ShareLink, share_id)
@@ -448,6 +500,7 @@ __all__ = [
     "is_expired",
     "resolve",
     "download_allowed",
+    "can_edit",
     "verify_code",
     "touch",
     "create",
@@ -463,10 +516,13 @@ __all__ = [
     "grant_token",
     "grant_valid",
     "browse_items",
+    "content_node",
+    "content_version",
     "ensure_link",
     "MODE_PREVIEW",
     "MODE_DOWNLOAD",
     "MODE_UPLOAD",
+    "MODE_EDIT",
     "MODES",
     "MODE_LABELS",
     "settings",

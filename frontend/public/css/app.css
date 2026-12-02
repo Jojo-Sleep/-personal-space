@@ -756,7 +756,22 @@ table {
   color: var(--color-surface);
 }
 
+/* 选中态（黑底）被 hover 时不能套用上面的 `.chip:hover { color: 深色 }`：
+   `.chip:hover` 的优先级更高，会把白字改成深色，变成「黑底黑字」——
+   悬浮到标签的 × 上时整块看起来就"黑了、啥都没了"。这里显式保住浅色文字。 */
+.chip--active:hover {
+  background: var(--color-ink);
+  border-color: var(--color-ink);
+  color: var(--color-surface);
+}
+
 :root[data-theme="dark"] .chip--active {
+  background: var(--color-text);
+  border-color: var(--color-text);
+  color: var(--color-bg);
+}
+
+:root[data-theme="dark"] .chip--active:hover {
   background: var(--color-text);
   border-color: var(--color-text);
   color: var(--color-bg);

@@ -24,6 +24,9 @@ export const PAGE_SEPARATOR = '---'
  */
 export function splitCells(line) {
   const text = String(line ?? '')
+  // 以 `=` 开头视为公式整格保留：`=SUM(A1,A2)` 里的逗号是参数分隔符，
+  // 按逗号拆开会把一条公式切成两个坏单元格（与后端 `_split_cells` 同规则）。
+  if (text.startsWith('=')) return [text]
   if (text.includes('\t')) return text.split('\t')
   if (text.includes(',')) return text.split(',')
   return [text]

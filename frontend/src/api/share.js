@@ -1,6 +1,6 @@
 /** 公开分享页接口（`/s/:code` 四态）。 */
 
-import { get, post, uploadWithProgress } from './http'
+import { get, post, put, uploadWithProgress } from './http'
 
 /**
  * 四态：`invalid` | `gate` | `browse` | `deliver`。
@@ -42,4 +42,25 @@ export function deliverUpload(code, file, onProgress) {
  */
 export function downloadUrl(code, nodeId) {
   return `/api/share/${encodeURIComponent(code)}/download/${nodeId}`
+}
+
+/**
+ * 读取可在线编辑的内容（仅 `can_edit` 为 true 的链接）。
+ * @param {string} code 短码
+ * @param {number} nodeId 节点 id
+ * @returns {Promise<object>} `{id, name, kind, text, html, editable, hint, mime_label, size_text, truncated, version}`
+ */
+export function fileContent(code, nodeId) {
+  return get(`/api/share/${encodeURIComponent(code)}/files/${nodeId}/content`)
+}
+
+/**
+ * 保存内容（整份覆盖；`version` 不一致时后端返回 409）。
+ * @param {string} code 短码
+ * @param {number} nodeId 节点 id
+ * @param {object|string} payload 字符串 = 纯文本；对象 = `{text}` 或 `{html, version}`
+ * @returns {Promise<object>} `{ok, kind, size, size_text, version}`
+ */
+export function saveFileContent(code, nodeId, payload) {
+  return put(`/api/share/${encodeURIComponent(code)}/files/${nodeId}/content`, payload)
 }

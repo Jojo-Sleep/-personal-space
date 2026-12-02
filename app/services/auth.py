@@ -18,6 +18,7 @@ import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+import anyio
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -153,7 +154,10 @@ async def authenticate(
         await asyncio.sleep(delay / 1000)
 
     user = await _find_user(db, identifier)
-    password_ok = bool(user) and verify_password(password, user.password_hash)
+    # argon2 校验是 CPU 密集的慢操作，放线程池避免拖慢整个事件循环
+    password_ok = bool(user) and await anyio.to_thread.run_sync(
+        verify_password, password, user.password_hash
+    )
     ip, user_agent = _client_meta(request)
 
     # ---- 失败：写 login_log 后返回剩余次数 ----

@@ -11,7 +11,10 @@ from __future__ import annotations
 
 import logging
 import re
+import time
+import uuid
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -23,8 +26,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from app import __version__
 from app.api import ApiForbidden, ApiUnauthorized, json_err
 from app.api import router as api_router
-from app.config import settings
-from app.db.base import Base
+from app.config import DEFAULT_SECRET_KEY, settings
+from app.db.base import Base, app_time
 from app.db.session import SessionLocal, engine, ping
 from app.errors import AppError
 from app.models import ALL_MODELS  # noqa: F401 - 导入以注册全部表
@@ -33,6 +36,9 @@ from app.web import router as web_router
 
 logger = logging.getLogger("zhispace")
 
+# 超过这个耗时就打一条"慢请求"日志（默认 uvicorn access log 未开启时用）
+SLOW_REQUEST_MS = 500
+
 # 首启引导出来的超级管理员的展示名（审计与用户列表里都会看到这个值）
 BOOTSTRAP_ADMIN_DISPLAY_NAME = "系统管理员"
 
@@ -40,6 +46,38 @@ def _ensure_dirs() -> None:
     """启动前确保 data 目录族存在。"""
     for path in settings.data_dirs:
         path.mkdir(parents=True, exist_ok=True)
+
+
+def _enforce_strict_config() -> None:
+    """生产守卫：`PS_STRICT_CONFIG=true` 时拒绝把演示密钥带上线。
+
+    判定条件刻意收窄为三条同时成立（关种子 + 默认密钥 + 显式开启守卫）：
+    默认值下测试与本地演示零变化；只有运维主动打开守卫、又忘了改密钥时才拦截。
+    """
+    if not settings.STRICT_CONFIG or settings.SEED_DEMO_DATA:
+        return
+    if settings.SECRET_KEY == DEFAULT_SECRET_KEY:
+        raise RuntimeError(
+            "PS_STRICT_CONFIG=true 且 PS_SEED_DEMO_DATA=false，"
+            "但 PS_SECRET_KEY 仍是演示默认值；请先设置随机密钥再启动"
+        )
+
+
+async def _purge_expired_trash() -> None:
+    """启动时清理超过保留期的回收站节点。
+
+    **演示模式一律跳过**：演示库的删除时间是 2026-10-xx 的锚点，用真实时钟
+    （2026-12）去比会把整个回收站清空，破坏种子断言。生产/DEMO_MODE=false 才执行。
+    """
+    if settings.DEMO_MODE:
+        return
+    from app.services import file as filesvc
+
+    cutoff = app_time() - timedelta(days=settings.TRASH_RETENTION_DAYS)
+    async with SessionLocal() as session:
+        freed = await filesvc.purge_expired(session, cutoff)
+    if freed:
+        logger.info("回收站保留期清理完成：释放 %s 字节", freed)
 
 
 async def _seed_data() -> str:
@@ -204,6 +242,7 @@ async def lifespan(app: FastAPI):
     首启管理员由 `PS_BOOTSTRAP_ADMIN_EMAIL` / `PS_BOOTSTRAP_ADMIN_PASSWORD` 控制，
     只在 `admin_user` 表为空时生效（见 `_bootstrap_admin`），失败不阻断启动。
     """
+    _enforce_strict_config()
     _ensure_dirs()
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
@@ -224,6 +263,9 @@ async def lifespan(app: FastAPI):
     # 放在种子之后：演示站的种子已经建好 3 个后台身份，bootstrap 会自然跳过；
     # 只有「关种子 + 空库」时才轮到它出手。
     await _bootstrap_admin()
+
+    # 回收站保留期清理：只对真实时钟生效（DEMO_MODE=true 时内部直接返回）
+    await _purge_expired_trash()
 
     print(
         f"[共享空间] API 就绪 · v{__version__} · 演示时钟 {settings.DEMO_NOW} · 监听端口以启动命令为准",
@@ -323,6 +365,36 @@ def create_app() -> FastAPI:
                     content={"code": "FORBIDDEN", "data": None, "message": "跨源请求被拒绝"},
                 )
         return await call_next(request)
+
+    @application.middleware("http")
+    async def security_headers(request: Request, call_next):
+        """统一响应头 + 请求 id + 慢请求日志。
+
+        - `X-Content-Type-Options: nosniff`：禁止浏览器按内容嗅探 MIME
+          （配合 `/raw` 的 inline 白名单，避免上传件被当 HTML 执行）；
+        - `Referrer-Policy`：跨站时不泄露路径；
+        - `X-Request-Id`：无则生成，有则透传，便于把前端报错与后端日志对上；
+        - 耗时超过 `SLOW_REQUEST_MS` 打 warning（含方法/路径/状态/耗时）。
+        """
+        request_id = request.headers.get("x-request-id") or uuid.uuid4().hex[:16]
+        started = time.perf_counter()
+        response = await call_next(request)
+        elapsed_ms = (time.perf_counter() - started) * 1000
+        if "X-Content-Type-Options" not in response.headers:
+            response.headers["X-Content-Type-Options"] = "nosniff"
+        if "Referrer-Policy" not in response.headers:
+            response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        response.headers["X-Request-Id"] = request_id
+        if elapsed_ms >= SLOW_REQUEST_MS:
+            logger.warning(
+                "慢请求 %s %s → %s · %.0fms · rid=%s",
+                request.method,
+                request.url.path,
+                response.status_code,
+                elapsed_ms,
+                request_id,
+            )
+        return response
 
     register_error_handlers(application)
     application.include_router(web_router)

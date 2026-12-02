@@ -11,6 +11,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 BASE_DIR: Path = Path(__file__).resolve().parent.parent
 DATA_DIR: Path = BASE_DIR / "data"
 
+# 演示用的默认密钥；生产未改它就直接上线时，`STRICT_CONFIG` 会拦住启动。
+DEFAULT_SECRET_KEY = "demo-only-insecure-secret-key-change-me"
+
 
 class Settings(BaseSettings):
     """全局配置。所有项均可通过 `PS_` 前缀的环境变量覆盖。"""
@@ -23,7 +26,10 @@ class Settings(BaseSettings):
     ICP_TEXT: str = "京ICP备00000000号-1"
 
     # ---- 安全 ----
-    SECRET_KEY: str = "demo-only-insecure-secret-key-change-me"
+    SECRET_KEY: str = DEFAULT_SECRET_KEY
+    # True：当「关掉演示种子 + SECRET_KEY 仍是默认串」时直接拒绝启动，
+    # 防止把演示密钥带到公网。默认 False（测试与本地演示零变化）。
+    STRICT_CONFIG: bool = False
     SESSION_COOKIE: str = "zsid"
     THEME_COOKIE: str = "zs_theme"
     SESSION_MAX_AGE_DAYS: int = 7
@@ -93,4 +99,4 @@ class Settings(BaseSettings):
 
 settings = Settings()
 
-__all__ = ["Settings", "settings", "BASE_DIR", "DATA_DIR"]
+__all__ = ["Settings", "settings", "BASE_DIR", "DATA_DIR", "DEFAULT_SECRET_KEY"]

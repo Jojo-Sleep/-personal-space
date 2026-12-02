@@ -13,6 +13,7 @@ import secrets
 from dataclasses import dataclass
 from typing import Any
 
+import anyio
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -300,7 +301,8 @@ async def create_user(
     user = User(
         username=clean_username,
         email=clean_email,
-        password_hash=hash_password(raw_password),
+        # argon2 是刻意设计的慢哈希（CPU 密集），放线程池避免阻塞事件循环
+        password_hash=await anyio.to_thread.run_sync(hash_password, raw_password),
         display_name=clean_display,
         quota_bytes=capacity,
         group_name=clean_group,
@@ -362,7 +364,7 @@ async def reset_password(db: AsyncSession, user_id: int) -> str:
     """重置为随机临时密码并返回明文（演示版直接展示一次）。"""
     user = await get_user(db, user_id)
     temp = f"tmp-{secrets.token_urlsafe(6)}"
-    user.password_hash = hash_password(temp)
+    user.password_hash = await anyio.to_thread.run_sync(hash_password, temp)
     await db.flush()
     await db.commit()
     return temp
