@@ -354,8 +354,14 @@ async function loadPreview(row, presetDetail = null) {
  */
 async function selectFile(row) {
   if (row.is_dir) return
+  // 重复选中同一个文件（单击已选行、右键已选行）不再重新拉详情：
+  // 否则 `loadPreview` 会先清空 detail，`mediaUrl` 短暂变空再赋值，
+  // 正在播放的 `<video>` 被重新挂载，表现为"右键视频就从头刷新"。
+  const same =
+    selected.value?.id === row.id && !previewError.value && !mediaBroken.value
   selected.value = row
   viewerOpen.value = false
+  if (same && (detail.value || content.value || previewLoading.value)) return
   await loadPreview(row)
 }
 
