@@ -1,28 +1,119 @@
 <script setup>
 /**
- * 系统设置 / 共享策略（占位页 + 只读配置）。
+ * 系统设置 · 存储管理（仅超级管理员）。
  *
- * 后端**没有** settings 接口（配置项是演示常量），所以这里不伪造写操作：
- * - 只读配置 4 项来自 `GET /api/admin/stats` 之外的产品常量，按 SSR 版原样展示；
- * - 权限判定用 `auth.canSettings`（= `settings:view`，仅超级管理员）：
- *   非超管直接进 URL 时渲染「无权限」面板而不是白屏（服务端同样没有该能力）。
+ * 口径：
+ * - 「磁盘」来自服务器真实磁盘（`shutil.disk_usage`），不是配额相加；
+ * - 「已分配」= 所有用户配额 + 所有空间配额之和；
+ * - 「实际占用」含回收站（与左栏、空间卡片一致）。
+ *
+ * 用户配额也能在这里改；共享空间以前只能在创建时定配额，这里补上调整入口。
  */
-import { computed, onMounted } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 
 import Badge from '@/components/Badge.vue'
 import EmptyState from '@/components/EmptyState.vue'
-import Icon from '@/components/Icon.vue'
+import ProgressBar from '@/components/ProgressBar.vue'
+import * as adminApi from '@/api/admin'
 import { useAuthStore } from '@/stores/auth'
+import { useToastStore } from '@/stores/toast'
 import { useUiStore } from '@/stores/ui'
 
 const auth = useAuthStore()
+const toast = useToastStore()
 const ui = useUiStore()
 
 const canSettings = computed(() => auth.canSettings)
 const roleLabel = computed(() => (auth.admin ? auth.admin.role_label : '—'))
 
+const loading = ref(true)
+const data = ref(null)
+/** 正在保存的行：`user-3` / `space-2`。 */
+const savingId = ref('')
+const userDrafts = ref({})
+const spaceDrafts = ref({})
+
+const diskLevel = computed(() => {
+  const percent = data.value ? Number(data.value.disk.percent) : 0
+  if (percent >= 100) return 'full'
+  if (percent >= 90) return 'warn'
+  return 'ok'
+})
+
+/** 把字节数换算成 GB 输入框的初值。 */
+function toGb(bytes) {
+  return Math.round(Number(bytes || 0) / 1024 ** 3)
+}
+
+/** 校验并返回 1–1024 的整数配额（GB）。 */
+function quotaGb(value, row) {
+  const gb = Number(value)
+  if (!Number.isFinite(gb) || gb < 1 || gb > 1024) {
+    toast.warn(`「${row.name}」的配额需为 1–1024 GB`)
+    return null
+  }
+  return Math.round(gb)
+}
+
+/** 拉取磁盘与细分占用。 */
+async function load() {
+  loading.value = true
+  try {
+    data.value = await adminApi.storageOverview()
+    userDrafts.value = Object.fromEntries(
+      data.value.users.map((row) => [row.id, toGb(row.quota.capacity)]),
+    )
+    spaceDrafts.value = Object.fromEntries(
+      data.value.spaces.map((row) => [row.id, toGb(row.quota.capacity)]),
+    )
+  } catch (error) {
+    toast.error(error)
+  } finally {
+    loading.value = false
+  }
+}
+
+/**
+ * 保存共享空间配额。
+ * @param {object} row 存储行
+ */
+async function saveSpace(row) {
+  const gb = quotaGb(spaceDrafts.value[row.id], row)
+  if (gb === null) return
+  savingId.value = `space-${row.id}`
+  try {
+    await adminApi.setSpaceQuota(row.id, gb)
+    toast.success(`「${row.name}」配额已更新为 ${gb} GB`)
+    await load()
+  } catch (error) {
+    toast.error(error)
+  } finally {
+    savingId.value = ''
+  }
+}
+
+/**
+ * 保存用户配额。
+ * @param {object} row 存储行
+ */
+async function saveUser(row) {
+  const gb = quotaGb(userDrafts.value[row.id], row)
+  if (gb === null) return
+  savingId.value = `user-${row.id}`
+  try {
+    await adminApi.updateUser(row.id, { quota_gb: gb })
+    toast.success(`「${row.name}」配额已更新为 ${gb} GB`)
+    await load()
+  } catch (error) {
+    toast.error(error)
+  } finally {
+    savingId.value = ''
+  }
+}
+
 onMounted(() => {
   ui.setCrumbs([{ name: '系统设置', href: '/admin/settings' }])
+  if (canSettings.value) load()
 })
 </script>
 
@@ -48,34 +139,179 @@ onMounted(() => {
       <header class="admin-page-head">
         <div>
           <h1 class="admin-page-head__title">系统设置</h1>
-          <p class="admin-page-head__sub">共享策略与系统参数 · 仅超级管理员可见</p>
+          <p class="admin-page-head__sub">存储管理 · 磁盘容量与配额分配</p>
         </div>
         <div class="admin-page-head__actions">
-          <Badge text="演示数据" tone="muted" />
+          <Badge text="仅超级管理员" tone="muted" />
         </div>
       </header>
 
-      <section class="card settings-panel">
-        <div class="card__head">
-          <h2 class="card__title">共享策略与系统设置</h2>
-          <Badge text="仅超级管理员可见" tone="muted" />
-        </div>
-        <div class="card__body">
-          <p class="settings-panel__text">
-            演示版说明：共享策略与系统设置 需接入 组织策略中心与审计存储，当前展示为占位逻辑。
-          </p>
-          <dl class="settings-panel__list">
-            <div><dt>默认配额</dt><dd class="mono">20 GB</dd></div>
-            <div><dt>单文件上限</dt><dd class="mono">20 MB</dd></div>
-            <div><dt>回收站保留</dt><dd class="mono">30 天</dd></div>
-            <div><dt>审计日志保留</dt><dd class="mono">队列 90 天 · 涉举报 180 天</dd></div>
-          </dl>
-          <p class="meta">
-            <Icon name="lock" :size="13" />
-            以上为只读展示；真正的策略下发需要接入组织策略中心（当前无写入接口）。
-          </p>
-        </div>
+      <section v-if="loading" class="card">
+        <div class="card__body"><p class="meta">正在读取磁盘与配额…</p></div>
       </section>
+
+      <template v-else-if="data">
+        <section class="card">
+          <div class="card__head">
+            <h2 class="card__title">磁盘容量</h2>
+            <Badge text="真实磁盘" tone="muted" />
+          </div>
+          <div class="card__body storage-summary">
+            <p class="sidebar__quota">{{ data.disk.used_text }} / {{ data.disk.total_text }}</p>
+            <ProgressBar :value="data.disk.percent" :level="diskLevel" label="磁盘占用" />
+            <p class="meta">
+              可用 {{ data.disk.free_text }} · 已分配 {{ data.summary.allocated_text }} ·
+              实际占用 {{ data.summary.occupied_text }}（回收站 {{ data.summary.trash_text }}）
+            </p>
+            <p class="meta">
+              已分配是各用户/空间配额之和，可以大于磁盘；磁盘写满前请先上调磁盘或下调配额。
+            </p>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card__head">
+            <h2 class="card__title">共享空间配额</h2>
+            <Badge :text="`${data.spaces.length} 个`" tone="muted" />
+          </div>
+          <div class="card__body">
+            <p v-if="!data.spaces.length" class="meta">还没有共享空间。</p>
+            <div v-for="row in data.spaces" :key="row.id" class="storage-row">
+              <div class="storage-row__main">
+                <p class="storage-row__name">
+                  {{ row.name }} <span class="meta">· {{ row.note }}</span>
+                </p>
+                <p class="meta">
+                  {{ row.quota.occupied_text }} / {{ row.quota.capacity_text }}
+                </p>
+                <ProgressBar
+                  :value="row.quota.occupied_percent"
+                  :level="row.quota.occupied_level"
+                  :label="`${row.name} 配额`"
+                />
+              </div>
+              <div class="storage-row__edit">
+                <input
+                  v-model.number="spaceDrafts[row.id]"
+                  class="input storage-row__input"
+                  type="number"
+                  min="1"
+                  max="1024"
+                  step="1"
+                  :disabled="savingId === `space-${row.id}`"
+                />
+                <span class="meta">GB</span>
+                <button
+                  type="button"
+                  class="btn btn--ghost btn--sm"
+                  :disabled="savingId === `space-${row.id}`"
+                  @click="saveSpace(row)"
+                >
+                  {{ savingId === `space-${row.id}` ? '保存中…' : '保存' }}
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card__head">
+            <h2 class="card__title">用户配额</h2>
+            <Badge :text="`${data.users.length} 个`" tone="muted" />
+          </div>
+          <div class="card__body">
+            <div v-for="row in data.users" :key="row.id" class="storage-row">
+              <div class="storage-row__main">
+                <p class="storage-row__name">
+                  {{ row.name }}
+                  <span v-if="row.note" class="meta">· {{ row.note }}</span>
+                </p>
+                <p class="meta">
+                  {{ row.quota.occupied_text }} / {{ row.quota.capacity_text }}
+                </p>
+                <ProgressBar
+                  :value="row.quota.occupied_percent"
+                  :level="row.quota.occupied_level"
+                  :label="`${row.name} 配额`"
+                />
+              </div>
+              <div class="storage-row__edit">
+                <input
+                  v-model.number="userDrafts[row.id]"
+                  class="input storage-row__input"
+                  type="number"
+                  min="1"
+                  max="1024"
+                  step="1"
+                  :disabled="savingId === `user-${row.id}`"
+                />
+                <span class="meta">GB</span>
+                <button
+                  type="button"
+                  class="btn btn--ghost btn--sm"
+                  :disabled="savingId === `user-${row.id}`"
+                  @click="saveUser(row)"
+                >
+                  {{ savingId === `user-${row.id}` ? '保存中…' : '保存' }}
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </template>
     </template>
   </div>
 </template>
+
+<style scoped>
+.storage-summary {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.storage-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-3) 0;
+  border-top: 1px solid var(--color-border);
+}
+
+.storage-row:first-of-type {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.storage-row__main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.storage-row__name {
+  font-weight: 600;
+}
+
+.storage-row__edit {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: none;
+}
+
+.storage-row__input {
+  width: 88px;
+  text-align: right;
+}
+
+@media (max-width: 640px) {
+  .storage-row {
+    align-items: stretch;
+    flex-direction: column;
+  }
+}
+</style>

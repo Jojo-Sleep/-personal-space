@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 import re
 import secrets
+import shutil
 from dataclasses import dataclass
 from typing import Any
 
@@ -17,9 +18,11 @@ import anyio
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.db.base import app_time, smart_time
 from app.errors import AppError, NotFoundError, ValidationError
 from app.models.file import FileNode, QuotaUsage
+from app.models.space import Space
 from app.models.user import LoginLog, User
 from app.services import quota as quotasvc
 from app.services import stats
@@ -335,6 +338,99 @@ async def create_user(
     return await row_of(db, user)
 
 
+@dataclass(slots=True)
+class StorageRow:
+    """存储管理里的一行（用户或空间）。"""
+
+    kind: str
+    id: int
+    name: str
+    quota: quotasvc.QuotaView
+    note: str
+
+
+@dataclass(slots=True)
+class StorageOverview:
+    """磁盘真实容量 + 所有用户/空间的配额与占用。"""
+
+    disk_total: int
+    disk_used: int
+    disk_free: int
+    allocated: int
+    occupied: int
+    trash: int
+    users: list[StorageRow]
+    spaces: list[StorageRow]
+
+
+async def storage_overview(db: AsyncSession) -> StorageOverview:
+    """超管存储管理：磁盘总量/剩余 + 用户与空间的细分占用。"""
+    try:
+        usage = shutil.disk_usage(settings.STORAGE_DIR)
+        disk_total, disk_used, disk_free = usage.total, usage.used, usage.free
+    except OSError:
+        disk_total = disk_used = disk_free = 0
+    user_rows = (await db.execute(select(User).order_by(User.id))).scalars().all()
+    space_rows = (await db.execute(select(Space).order_by(Space.id))).scalars().all()
+
+    users: list[StorageRow] = []
+    spaces: list[StorageRow] = []
+    allocated = 0
+    occupied = 0
+    trash = 0
+    for user in user_rows:
+        view = await quotasvc.account(db, "user", user.id)
+        allocated += int(user.quota_bytes or 0)
+        occupied += view.occupied
+        trash += view.trash
+        users.append(
+            StorageRow(
+                "user",
+                user.id,
+                user.username,
+                view,
+                "已禁用" if user.status != "active" else "",
+            )
+        )
+    for space in space_rows:
+        view = await quotasvc.account(db, "space", space.id)
+        allocated += int(space.quota_bytes or 0)
+        occupied += view.occupied
+        trash += view.trash
+        spaces.append(StorageRow("space", space.id, space.name, view, f"{space.member_count} 人"))
+    users.sort(key=lambda row: row.quota.occupied, reverse=True)
+    spaces.sort(key=lambda row: row.quota.occupied, reverse=True)
+    return StorageOverview(
+        disk_total=int(disk_total),
+        disk_used=int(disk_used),
+        disk_free=int(disk_free),
+        allocated=allocated,
+        occupied=occupied,
+        trash=trash,
+        users=users,
+        spaces=spaces,
+    )
+
+
+async def set_space_quota(db: AsyncSession, space_id: int, quota_gb: Any) -> StorageRow:
+    """调整共享空间的配额上限（GB），同步账本 capacity。"""
+    capacity = _parse_quota_gb(quota_gb, allow_default=False)
+    space = await db.get(Space, space_id)
+    if space is None:
+        raise NotFoundError("空间不存在")
+    space.quota_bytes = capacity
+    row = await quotasvc._get_row(db, "space", space_id)  # noqa: SLF001 - 同层服务复用
+    if row is None:
+        view = await quotasvc.reconcile(db, "space", space_id)
+        row = await quotasvc._get_row(db, "space", space_id)  # noqa: SLF001
+        if row is None:
+            return StorageRow("space", space.id, space.name, view, f"{space.member_count} 人")
+    row.capacity_bytes = capacity
+    await db.commit()
+    view = await quotasvc.account(db, "space", space_id)
+    return StorageRow("space", space.id, space.name, view, f"{space.member_count} 人")
+
+
 async def set_quota(db: AsyncSession, user_id: int, quota_gb: Any) -> UserRow:
     """调整配额上限（GB），同步 `user.quota_bytes` 与账本 `capacity_bytes`。
 
@@ -421,6 +517,10 @@ __all__ = [
     "row_of",
     "create_user",
     "set_quota",
+    "set_space_quota",
+    "storage_overview",
+    "StorageRow",
+    "StorageOverview",
     "set_status",
     "reset_password",
     "top_files",

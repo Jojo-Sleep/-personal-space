@@ -155,7 +155,7 @@ onMounted(() => {
     </section>
 
     <p class="mob-quota mono">
-      今天有 {{ data.todo_done }} 项待办 · 存储 {{ data.quota.used_text }} / {{ data.quota.capacity_text }}
+      今天有 {{ data.todo_done }} 项待办 · 存储 {{ data.quota.occupied_text || data.quota.used_text }} / {{ data.quota.capacity_text }}
     </p>
 
     <SkeletonBlock v-if="loading" :rows="3" />

@@ -29,6 +29,7 @@ import ShareLinkCard from '@/components/ShareLinkCard.vue'
 import SkeletonBlock from '@/components/SkeletonBlock.vue'
 import * as spacesApi from '@/api/spaces'
 import { useAuthStore } from '@/stores/auth'
+import { useStorageStore } from '@/stores/storage'
 import { useToastStore } from '@/stores/toast'
 import { useUiStore } from '@/stores/ui'
 
@@ -40,6 +41,7 @@ const props = defineProps({
 const toast = useToastStore()
 const ui = useUiStore()
 const auth = useAuthStore()
+const storage = useStorageStore()
 
 const loading = ref(true)
 const space = ref(null)
@@ -86,6 +88,13 @@ const canTransfer = computed(() => {
   return Boolean(ownerId && userId && Number(ownerId) === Number(userId))
 })
 
+/** 把当前空间的配额同步给左栏（共享空间页显示对应空间，而不是个人空间）。 */
+function syncStorageQuota() {
+  const quota = card.value.quota
+  if (!space.value || !quota || !quota.capacity_text) return
+  storage.setSpace(spaceId.value, space.value.name, quota)
+}
+
 /** 把 `/api/spaces/{id}` 的响应写进页面状态（`load` 与静默刷新共用）。 */
 function applyDetail(data) {
   space.value = data.space
@@ -94,6 +103,7 @@ function applyDetail(data) {
   members.value = data.members || []
   links.value = data.links || []
   roleOptions.value = data.role_options || []
+  syncStorageQuota()
 }
 
 /** 拉取空间详情。 */
@@ -121,6 +131,7 @@ async function onFilesChanged() {
   try {
     const data = await spacesApi.spaceDetail(spaceId.value)
     if (data.card) card.value = data.card
+    syncStorageQuota()
   } catch (error) {
     // 配额刷新失败不该打断用户操作，下一次进入页面会自然对齐
   }
@@ -387,7 +398,8 @@ onMounted(load)
               <h2 class="card__title">成员与权限</h2>
               <span class="space-head__side">
                 <span v-if="card.quota && card.quota.used_text" class="meta">
-                  {{ card.quota.used_text }} / {{ card.quota.capacity_text }}
+                  {{ card.quota.occupied_text || card.quota.used_text }} /
+                  {{ card.quota.capacity_text }}
                 </span>
                 <Badge :text="`${card.member_count} 人`" tone="muted" />
               </span>

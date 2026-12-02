@@ -54,6 +54,24 @@ export function updateUser(id, payload) {
 }
 
 /**
+ * 存储管理：磁盘真实容量 + 用户/空间配额与占用。
+ * @returns {Promise<object>} `{disk, summary, users, spaces}`
+ */
+export function storageOverview() {
+  return get('/api/admin/storage')
+}
+
+/**
+ * 调整共享空间配额上限。
+ * @param {number} id 空间 id
+ * @param {number} quotaGb 新配额（GB）
+ * @returns {Promise<object>} `{ok, space}`
+ */
+export function setSpaceQuota(id, quotaGb) {
+  return post(`/api/admin/spaces/${id}/quota`, { quota_gb: quotaGb })
+}
+
+/**
  * 踢下线（撤销全部会话）。
  * @param {number} id 用户 id
  * @returns {Promise<{ok: boolean, revoked: number}>} 结果

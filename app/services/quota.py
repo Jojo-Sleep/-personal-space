@@ -75,8 +75,18 @@ class QuotaView:
 
     @property
     def used_text(self) -> str:
-        """`12.4 GB`。"""
+        """`12.4 GB`（不含回收站）。"""
         return humanize_bytes(self.used)
+
+    @property
+    def occupied_text(self) -> str:
+        """`14.2 GB`（实际占用，含回收站）。"""
+        return humanize_bytes(self.occupied)
+
+    @property
+    def occupied_level(self) -> str:
+        """含回收站口径的水位档位。"""
+        return level(self.occupied_percent)
 
     @property
     def trash_text(self) -> str:

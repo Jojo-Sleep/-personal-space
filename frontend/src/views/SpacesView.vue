@@ -102,7 +102,7 @@ async function leave(card) {
  * @param {object} card 空间卡
  */
 async function dissolve(card) {
-  const quota = card.quota && card.quota.used_text ? `（当前占用 ${card.quota.used_text}）` : ''
+  const quota = card.quota && card.quota.used_text ? `（当前占用 ${card.quota.occupied_text || card.quota.used_text}）` : ''
   const accepted = await ui.ask({
     title: `解散「${card.space.name}」？`,
     desc: `空间里的全部文件和回收站会被永久删除${quota}，${card.member_count} 名成员同时失去访问权。此操作不可恢复。`,
@@ -181,8 +181,15 @@ onMounted(() => {
           </div>
           <p class="space-list-card__desc truncate-2">{{ card.space.description }}</p>
           <div class="space-list-card__quota">
-            <span class="meta">{{ card.quota.used_text }} / {{ card.quota.capacity_text }}</span>
-            <ProgressBar :value="card.quota.percent" :level="card.quota.level" :label="`${card.space.name} 配额`" />
+            <span class="meta">
+              {{ card.quota.occupied_text || card.quota.used_text }} /
+              {{ card.quota.capacity_text }}
+            </span>
+            <ProgressBar
+              :value="card.quota.occupied_percent ?? card.quota.percent"
+              :level="card.quota.occupied_level || card.quota.level"
+              :label="`${card.space.name} 配额`"
+            />
           </div>
           <p class="meta">
             所有者 {{ card.owner_name }}

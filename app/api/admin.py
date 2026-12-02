@@ -23,6 +23,7 @@ from app.services import auth as authsvc
 from app.services import permission as permsvc
 from app.services import review as reviewsvc
 from app.services import stats
+from app.security import humanize_bytes
 
 from app.api import api_admin, api_user, json_err, json_ok, quota_payload  # noqa: E402
 
@@ -131,6 +132,84 @@ async def admin_stats(
 # ---------------------------------------------------------------------------
 # G2
 # ---------------------------------------------------------------------------
+
+
+def _storage_row(row: adminsvc.StorageRow) -> dict[str, Any]:
+    """存储管理的一行（用户或空间）。"""
+    return {
+        "kind": row.kind,
+        "id": row.id,
+        "name": row.name,
+        "note": row.note,
+        "quota": quota_payload(row.quota),
+    }
+
+
+@router.get("/admin/storage")
+async def admin_storage(
+    admin: AdminUser = Depends(api_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """磁盘真实容量 + 用户/空间配额与占用（仅超级管理员）。"""
+    permsvc.assert_admin(admin, "settings:view")
+    data = await adminsvc.storage_overview(db)
+    percent = round(data.disk_used / data.disk_total * 100) if data.disk_total else 0
+    return json_ok(
+        {
+            "disk": {
+                "total": data.disk_total,
+                "used": data.disk_used,
+                "free": data.disk_free,
+                "total_text": humanize_bytes(data.disk_total),
+                "used_text": humanize_bytes(data.disk_used),
+                "free_text": humanize_bytes(data.disk_free),
+                "percent": percent,
+            },
+            "summary": {
+                "allocated": data.allocated,
+                "allocated_text": humanize_bytes(data.allocated),
+                "occupied": data.occupied,
+                "occupied_text": humanize_bytes(data.occupied),
+                "trash": data.trash,
+                "trash_text": humanize_bytes(data.trash),
+            },
+            "users": [_storage_row(row) for row in data.users],
+            "spaces": [_storage_row(row) for row in data.spaces],
+        }
+    )
+
+
+@router.post("/admin/spaces/{space_id}/quota")
+async def update_space_quota(
+    space_id: int,
+    request: Request,
+    admin: AdminUser = Depends(api_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """调整共享空间的配额上限（GB，1–1024）。"""
+    permsvc.assert_admin(admin, "settings:view")
+    body = await _payload(request)
+    row = await adminsvc.set_space_quota(db, space_id, body.get("quota_gb"))
+    await auditsvc.record_activity(
+        db,
+        actor_id=admin.user_id,
+        actor_name=await _actor_name(db, admin),
+        action="QUOTA_CHANGED",
+        target_type="space",
+        target_id=space_id,
+        title=f"调整了空间「{row.name}」的配额",
+    )
+    return json_ok(
+        {
+            "ok": True,
+            "space": {
+                "id": row.id,
+                "name": row.name,
+                "quota_gb": round(row.quota.capacity / 1024**3, 1),
+                "quota": quota_payload(row.quota),
+            },
+        }
+    )
 
 
 @router.post("/admin/users")

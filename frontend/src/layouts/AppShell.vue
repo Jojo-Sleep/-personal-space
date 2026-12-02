@@ -19,11 +19,13 @@ import SearchBox from '@/components/SearchBox.vue'
 import DropdownMenu from '@/components/DropdownMenu.vue'
 import { NAV_ITEMS } from '@/utils/brand'
 import { useAuthStore } from '@/stores/auth'
+import { useStorageStore } from '@/stores/storage'
 import { useThemeStore } from '@/stores/theme'
 import { useUiStore } from '@/stores/ui'
 
 const route = useRoute()
 const auth = useAuthStore()
+const storage = useStorageStore()
 const theme = useThemeStore()
 const ui = useUiStore()
 
@@ -37,7 +39,32 @@ const crumbs = computed(() => {
   return [{ name: title, href: route.fullPath }]
 })
 
-const quota = computed(() => auth.quota)
+/** 当前路由是不是某个共享空间详情页（`/spaces/:id`）。 */
+const routeSpaceId = computed(() => {
+  if (!route.path.startsWith('/spaces/')) return null
+  const id = Number(route.params.id)
+  return Number.isFinite(id) && id > 0 ? id : null
+})
+
+const quota = computed(() => {
+  const spaceQuota =
+    routeSpaceId.value !== null && storage.spaceId === routeSpaceId.value
+      ? storage.spaceQuota
+      : null
+  return spaceQuota || auth.quota
+})
+
+/** 左栏标题：共享空间页显示空间名，其余页面显示"存储空间"。 */
+const quotaLabel = computed(() =>
+  quota.value === auth.quota ? '存储空间' : `${storage.spaceName || '共享空间'} 存储`,
+)
+
+/** 含回收站口径；老响应没有新字段时回落到旧字段。 */
+const quotaText = computed(() => quota.value.occupied_text || quota.value.used_text)
+const quotaPercent = computed(() =>
+  Number(quota.value.occupied_percent ?? quota.value.percent ?? 0),
+)
+const quotaLevel = computed(() => quota.value.occupied_level || quota.value.level)
 
 /** 账号菜单里的两个弹窗（个人资料 / 偏好设置）。 */
 const profileOpen = ref(false)
@@ -133,9 +160,9 @@ function placeholder(feature, dep) {
       </nav>
 
       <div class="sidebar__foot">
-        <p class="meta">存储空间</p>
-        <p class="sidebar__quota">{{ quota.used_text }} / {{ quota.capacity_text }}</p>
-        <ProgressBar :value="quota.percent" :level="quota.level" label="个人空间配额" />
+        <p class="meta">{{ quotaLabel }}</p>
+        <p class="sidebar__quota">{{ quotaText }} / {{ quota.capacity_text }}</p>
+        <ProgressBar :value="quotaPercent" :level="quotaLevel" :label="quotaLabel" />
         <button
           type="button"
           class="btn btn--quiet btn--sm sidebar__upgrade"

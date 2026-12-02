@@ -54,6 +54,8 @@ def quota_payload(view: Any) -> dict[str, Any]:
         "occupied_percent": int(view.occupied_percent),
         "level": str(view.level),
         "used_text": str(view.used_text),
+        "occupied_text": str(view.occupied_text),
+        "occupied_level": str(view.occupied_level),
         "capacity_text": str(view.capacity_text),
         "trash_text": str(view.trash_text),
         "summary": str(view.summary),
