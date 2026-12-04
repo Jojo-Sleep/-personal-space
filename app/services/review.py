@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.base import app_time
+from app.db.base import app_time, fmt_dt
 from app.errors import AppError, ConflictError, NotFoundError, ValidationError
 from app.models.admin import (
     ACTION_TO_STATUS,
@@ -308,9 +308,7 @@ async def detail(db: AsyncSession, item: ReviewItem) -> dict[str, object]:
         "queue_label": row.queue_label,
         "signals": row.signals,
         "status_label": _status_label(item.status),
-        "created_text": item.wait_started_at.strftime("%Y-%m-%d %H:%M")
-        if item.wait_started_at
-        else "",
+        "created_text": fmt_dt(item.wait_started_at) if item.wait_started_at else "",
     }
 
 

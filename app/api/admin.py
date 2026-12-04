@@ -372,7 +372,7 @@ async def user_detail(
                 {
                     "account": item.email_input,
                     "success": item.success,
-                    "time": item.created_at.strftime("%m-%d %H:%M") if item.created_at else "",
+                    "time": fmt_dt(item.created_at, "%m-%d %H:%M") if item.created_at else "",
                 }
                 for item in logins
             ],
