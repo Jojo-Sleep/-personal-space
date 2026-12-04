@@ -2435,7 +2435,7 @@ html[data-vp="390"] .modal__card,
   align-items: flex-start;
   gap: var(--space-2);
   font-size: var(--text-body);
-  cursor: pointer;
+  cursor: text;
 }
 
 .task__input {
@@ -2444,11 +2444,53 @@ html[data-vp="390"] .modal__card,
   height: 15px;
   accent-color: var(--color-ink);
   flex: none;
+  cursor: pointer;
 }
 
 .task--done .task__text {
   color: var(--color-text-faint);
   text-decoration: line-through;
+}
+
+/* 待办右侧删除按钮：悬停/键盘聚焦时出现，触屏设备常显 */
+.task-list li.task {
+  position: relative;
+  padding-right: 26px;
+}
+
+.task__del {
+  position: absolute;
+  top: 4px;
+  right: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--color-text-faint);
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 120ms ease, color 120ms ease, background 120ms ease;
+}
+
+li.task:hover .task__del,
+.task__del:focus-visible {
+  opacity: 1;
+}
+
+.task__del:hover {
+  color: var(--color-danger);
+  background: var(--color-surface-2);
+}
+
+@media (hover: none) {
+  .task__del {
+    opacity: 1;
+  }
 }
 
 /* ---- 17.6 本批新增的响应式 ---- */

@@ -94,9 +94,6 @@ const pendingMail = computed(() => (auth.admin ? auth.admin.pending_mail : 0))
           </template>
         </nav>
         <div class="admin-topbar__spacer"></div>
-        <span class="admin-topbar__demo meta">
-          {{ auth.brand.demo_badge }} · {{ auth.brand.demo_anchor }}
-        </span>
         <button
           type="button"
           class="btn btn--quiet btn--icon"

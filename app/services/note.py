@@ -72,9 +72,9 @@ def render_markdown(md_text: str) -> str:
             done = task.group(1).lower() == "x"
             label = html.escape(task.group(2))
             items.append(
-                '<li class="task{cls}"><label class="task__label">'
-                '<input class="task__input" type="checkbox" data-task-toggle{checked}>'
-                '<span class="task__text">{label}</span></label></li>'.format(
+                '<li class="task{cls}"><div class="task__label">'
+                '<input class="task__input" type="checkbox" data-task-toggle aria-label="{label}"{checked}>'
+                '<span class="task__text">{label}</span></div></li>'.format(
                     cls=" task--done" if done else "",
                     checked=" checked" if done else "",
                     label=label,

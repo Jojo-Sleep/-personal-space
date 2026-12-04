@@ -9,7 +9,6 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
 import Avatar from '@/components/Avatar.vue'
-import Badge from '@/components/Badge.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import FileRow from '@/components/FileRow.vue'
 import Icon from '@/components/Icon.vue'
@@ -280,11 +279,6 @@ onMounted(() => {
         </aside>
       </div>
     </template>
-
-    <p class="meta">
-      <Badge :text="auth.brand.demo_badge" tone="muted" />
-      · 演示时钟 {{ auth.brand.demo_anchor }}
-    </p>
 
     <NewSpaceModal
       :open="newSpaceOpen"

@@ -78,9 +78,133 @@ const titleNode = ref(null)
 const bodyNode = ref(null)
 
 let saveTimer = 0
+/** 保存请求序号：并发保存时只认最后一次响应，避免旧响应覆盖新内容。 */
+let saveSeq = 0
 let searchTimer = 0
-/** 保存响应里的规范化 HTML：等编辑区失焦后再回填，避免打断输入。 */
-let pendingHtml = ''
+
+/* ---------- 正文撤销 / 重做 ----------
+ * 回车把待办拆成段落这类"结构操作"不会进入浏览器自带的撤销栈，
+ * 所以自己按整段 HTML 快照维护一份历史；每次输入都入栈，
+ * 保证一次撤销只回退一个动作/一小段输入，而不是整块跳变。 */
+const HISTORY_LIMIT = 300
+let historyStack = []
+let historyIndex = -1
+
+/** 节点在 root 下的子节点下标路径（用于还原光标）。 */
+function nodePath(root, node) {
+  const path = []
+  let current = node
+  while (current && current !== root) {
+    if (!current.parentNode) return null
+    path.unshift(Array.prototype.indexOf.call(current.parentNode.childNodes, current))
+    current = current.parentNode
+  }
+  return current === root ? path : null
+}
+
+/** 按下标路径找回节点。 */
+function resolvePath(root, path) {
+  let node = root
+  for (const index of path) {
+    node = node.childNodes[index]
+    if (!node) return null
+  }
+  return node
+}
+
+/** 记录当前选区（相对正文根节点）。 */
+function saveSelection(root) {
+  const selection = window.getSelection()
+  if (!selection || !selection.rangeCount) return null
+  const range = selection.getRangeAt(0)
+  if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return null
+  const startPath = nodePath(root, range.startContainer)
+  const endPath = nodePath(root, range.endContainer)
+  if (!startPath || !endPath) return null
+  return {
+    start: { path: startPath, offset: range.startOffset },
+    end: { path: endPath, offset: range.endOffset },
+  }
+}
+
+/** 还原选区。 */
+function restoreSelection(root, saved) {
+  if (!saved) return
+  const start = resolvePath(root, saved.start.path)
+  const end = resolvePath(root, saved.end.path)
+  if (!start || !end) return
+  root.focus()
+  const clamp = (node, offset) =>
+    Math.min(offset, node.nodeType === Node.TEXT_NODE ? node.length : node.childNodes.length)
+  const range = document.createRange()
+  try {
+    range.setStart(start, clamp(start, saved.start.offset))
+    range.setEnd(end, clamp(end, saved.end.offset))
+  } catch {
+    return
+  }
+  const selection = window.getSelection()
+  selection.removeAllRanges()
+  selection.addRange(range)
+}
+
+/** 当前正文快照。 */
+function snapshotBody() {
+  const body = bodyNode.value
+  if (!body) return null
+  return { html: body.innerHTML, selection: saveSelection(body) }
+}
+
+/** 把当前状态压入历史（相同 HTML 不重复压）。 */
+function pushHistory(force = false) {
+  const state = snapshotBody()
+  if (!state) return
+  if (!force && historyStack[historyIndex] && historyStack[historyIndex].html === state.html) return
+  historyStack = historyStack.slice(0, historyIndex + 1)
+  historyStack.push(state)
+  if (historyStack.length > HISTORY_LIMIT) historyStack.shift()
+  historyIndex = historyStack.length - 1
+}
+
+/** 换笔记 / 清空时重置历史。 */
+function resetHistory() {
+  historyStack = []
+  historyIndex = -1
+  pushHistory(true)
+}
+
+/** 应用一条历史快照。 */
+function restoreHistory(state) {
+  const body = bodyNode.value
+  if (!body || !state) return
+  body.innerHTML = state.html
+  decorateTasks(body)
+  restoreSelection(body, state.selection)
+  dirty.value = true
+  scheduleSave()
+}
+
+/** 撤销。 */
+function undoBody() {
+  if (!bodyNode.value) return
+  pushHistory() // 把还在防抖里的输入先补进来
+  if (historyIndex <= 0) return
+  historyIndex -= 1
+  restoreHistory(historyStack[historyIndex])
+}
+
+/** 重做。 */
+function redoBody() {
+  if (historyIndex >= historyStack.length - 1) return
+  historyIndex += 1
+  restoreHistory(historyStack[historyIndex])
+}
+
+/** 输入事件：保存 + 记录历史（每次输入单独入栈）。 */
+function onBodyInput() {
+  scheduleSave()
+  pushHistory()
+}
 
 /**
  * 左侧筛选胶囊：全部 → 其他（`untagged > 0` 才出现）→ 标签按 count 降序。
@@ -174,14 +298,6 @@ const addableTags = computed(() => {
   return tagList.value.filter((tag) => !lower.includes(String(tag.name).toLowerCase()))
 })
 
-/** 编辑区是否处于聚焦状态（决定能否安全回填 HTML）。 */
-function editorFocused() {
-  const element = document.activeElement
-  return Boolean(
-    element && (element === titleNode.value || (bodyNode.value && bodyNode.value.contains(element))),
-  )
-}
-
 /**
  * 更新保存状态文案。
  * @param {string} text 文案
@@ -198,10 +314,13 @@ function setStatus(text, tone = '') {
  */
 function applyNote(note) {
   if (titleNode.value) titleNode.value.textContent = note.title || '无标题笔记'
-  if (bodyNode.value) bodyNode.value.innerHTML = note.html || ''
+  if (bodyNode.value) {
+    bodyNode.value.innerHTML = note.html || ''
+    decorateTasks(bodyNode.value)
+  }
   metaLine.value = note.meta_line || ''
-  pendingHtml = ''
   dirty.value = false
+  resetHistory()
   setStatus('已同步')
 }
 
@@ -211,8 +330,8 @@ function clearEditor() {
   metaLine.value = ''
   if (titleNode.value) titleNode.value.textContent = ''
   if (bodyNode.value) bodyNode.value.innerHTML = ''
-  pendingHtml = ''
   dirty.value = false
+  resetHistory()
   setStatus('')
 }
 
@@ -337,20 +456,18 @@ async function save(immediate = false) {
 
   saving.value = true
   setStatus('保存中…')
+  const seq = ++saveSeq
   try {
     const data = await notesApi.saveNote(active.value.id, { title, content_md: markdown })
+    // 期间又发起了更新的保存：这份响应已过期，直接丢弃
+    if (seq !== saveSeq) return
     // 用响应直接更新右侧（不再请求详情）
     active.value.title = data.title
     active.value.word_count = data.word_count
     active.value.html = data.html
     metaLine.value = data.meta_line || metaLine.value
-    pendingHtml = data.html || ''
     dirty.value = false
     setStatus('已保存 · 刚刚')
-    if (!editorFocused() && bodyNode.value && pendingHtml) {
-      bodyNode.value.innerHTML = pendingHtml
-      pendingHtml = ''
-    }
     // 左侧卡片即时反映新标题/摘要
     const card = items.value.find((item) => item.id === active.value.id)
     if (card) {
@@ -376,16 +493,13 @@ function scheduleSave() {
 }
 
 /**
- * 失焦时立刻落盘一次（并把保存响应里的规范化 HTML 回填）。
+ * 失焦时立刻落盘一次。
+ * 注意：不再用保存响应回填编辑区 —— 并发保存的旧 HTML 会把用户刚写的内容覆盖掉，
+ * 表现就是点勾选框/工具栏时正文整块闪变。
  */
 async function flushOnBlur() {
   if (!active.value) return
-  if (saveTimer) {
-    await save()
-  } else if (pendingHtml && bodyNode.value && !editorFocused() && dirty.value === false) {
-    bodyNode.value.innerHTML = pendingHtml
-    pendingHtml = ''
-  }
+  if (saveTimer) await save()
 }
 
 /**
@@ -395,10 +509,344 @@ async function flushOnBlur() {
 function onBodyChange(event) {
   const target = event.target
   if (!(target instanceof HTMLInputElement) || target.type !== 'checkbox') return
+  pushHistory()
   const item = target.closest('li')
   if (item) item.classList.toggle('task--done', target.checked)
   dirty.value = true
   save(true)
+  pushHistory()
+}
+
+/** 待办右侧的垃圾桶图标（与 Icon.vue 的 trash 同一套路径）。 */
+const TASK_DEL_SVG =
+  '<svg class="icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
+  'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M4 7h16"/><path d="M9 7V5h6v2"/><path d="M6 7l1 13h10l1-13"/>' +
+  '<path d="M10 11v6M14 11v6"/></svg>'
+
+/** 给每条待办补一个右侧删除按钮（渲染出来的 HTML 里没有，插入时统一补）。 */
+function decorateTasks(root) {
+  if (!root) return
+  root.querySelectorAll('li.task').forEach((item) => {
+    if (item.querySelector('.task__del')) return
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.className = 'task__del'
+    button.tabIndex = -1
+    button.setAttribute('aria-label', '删除这条待办')
+    button.innerHTML = TASK_DEL_SVG
+    item.appendChild(button)
+  })
+}
+
+/** 造一个待办项（方框 + 文本），文本用 textContent 写入，避免把用户输入当 HTML。 */
+function buildTaskItem(text) {
+  const item = document.createElement('li')
+  item.className = 'task'
+  item.innerHTML =
+    '<div class="task__label"><input class="task__input" type="checkbox" data-task-toggle>' +
+    '<span class="task__text"></span></div>'
+  item.querySelector('.task__text').textContent = text
+  item.querySelector('.task__input').setAttribute('aria-label', text || '待办事项')
+  decorateTasks(item)
+  return item
+}
+
+/** 光标放进待办文本里；`selectAll` = 选中占位文字方便直接改写。 */
+function focusTaskText(span, selectAll = false) {
+  const body = bodyNode.value
+  if (!body || !span) return
+  body.focus()
+  const range = document.createRange()
+  if (selectAll) {
+    range.selectNodeContents(span)
+  } else {
+    range.setStart(span, 0)
+    range.collapse(true)
+  }
+  const selection = window.getSelection()
+  selection.removeAllRanges()
+  selection.addRange(range)
+}
+
+/** 工具栏「待办」：在光标处插入一条可勾选的待办。 */
+function insertTask() {
+  const body = bodyNode.value
+  if (!body) return
+  pushHistory()
+  const selection = window.getSelection()
+  const anchor = selection && selection.anchorNode
+  const element = anchor ? (anchor.nodeType === Node.ELEMENT_NODE ? anchor : anchor.parentElement) : null
+  const currentItem = element ? element.closest('li.task') : null
+
+  let item
+  if (currentItem) {
+    // 已经在待办列表里：紧跟当前项再加一条
+    item = buildTaskItem('待办事项')
+    currentItem.after(item)
+  } else {
+    const list = document.createElement('ul')
+    list.className = 'task-list'
+    item = buildTaskItem('待办事项')
+    list.appendChild(item)
+    // 插在光标所在段落之后；没有光标就追加到正文末尾。
+    // 注意 `contains` 对自身也返回 true：光标直接在编辑区 div 上时 `block` 就是 body，
+    // 此时必须走 appendChild，否则列表会被插到编辑区外面（显示在卡片下方）。
+    const block = element ? element.closest('p, div, h1, h2, h3, ul, ol, pre, blockquote') : null
+    if (block && block !== body && body.contains(block)) block.after(list)
+    else body.appendChild(list)
+  }
+  focusTaskText(item.querySelector('.task__text'), true)
+  dirty.value = true
+  scheduleSave()
+  pushHistory()
+}
+
+/** 把光标放到待办文本的末尾。 */
+function focusTaskTextAtEnd(span) {
+  const body = bodyNode.value
+  if (!body || !span) return
+  body.focus()
+  const range = document.createRange()
+  range.selectNodeContents(span)
+  range.collapse(false)
+  const selection = window.getSelection()
+  selection.removeAllRanges()
+  selection.addRange(range)
+}
+
+/** 删掉一条待办；列表空了连列表一起删，默认把光标退回上一条。 */
+function removeTaskItem(item, focusPrev = true) {
+  pushHistory()
+  const list = item.parentElement
+  const prev = item.previousElementSibling
+  item.remove()
+  if (list && !list.querySelector('li')) list.remove()
+  dirty.value = true
+  scheduleSave()
+  if (focusPrev) {
+    const prevText = prev && prev.querySelector('.task__text')
+    if (prevText) {
+      focusTaskTextAtEnd(prevText)
+    } else if (bodyNode.value) {
+      bodyNode.value.focus()
+    }
+  }
+  pushHistory()
+}
+
+/**
+ * 在正文里点到别处时，顺手清掉其它空待办（点的那一条保留，方便继续操作）。
+ * @param {MouseEvent} event click 事件
+ */
+function onBodyClick(event) {
+  const body = bodyNode.value
+  const target = event.target
+  const removeButton = target instanceof Element ? target.closest('.task__del') : null
+  if (removeButton) {
+    const item = removeButton.closest('li.task')
+    event.preventDefault()
+    if (item) removeTaskItem(item)
+    return
+  }
+  const keep = target instanceof Element ? target.closest('li.task') : null
+  if (!body) return
+  body.querySelectorAll('li.task').forEach((item) => {
+    if (item === keep) return
+    const text = item.querySelector('.task__text')
+    if (!((text && text.textContent) || '').replace(/\u00a0/g, '').trim()) {
+      removeTaskItem(item, false)
+    }
+  })
+}
+
+/**
+ * 编辑区整体失焦时清掉所有空待办：空文本节点放不下光标，靠键盘删容易漏，
+ * 失焦兜底最稳。焦点仍在编辑区内部（比如点方框）时不动。
+ * @param {FocusEvent} event focusout 事件
+ */
+function onBodyFocusOut(event) {
+  const next = event.relatedTarget
+  const body = bodyNode.value
+  if (!body) return
+  if (next instanceof Node && body.contains(next)) return
+  // 等本次点击处理完再删，避免和"点方框 / 加待办"互相打断
+  window.setTimeout(() => {
+    if (!body.isConnected) return
+    body.querySelectorAll('li.task').forEach((item) => {
+      const text = item.querySelector('.task__text')
+      if (!((text && text.textContent) || '').replace(/\u00a0/g, '').trim()) {
+        removeTaskItem(item, false)
+      }
+    })
+  }, 0)
+}
+
+/** 新建一个普通段落；空段落放 `<br>`，否则空行没有高度、光标也落不进去。 */
+function buildParagraph(text = '') {
+  const paragraph = document.createElement('p')
+  if (text) paragraph.textContent = text
+  else paragraph.appendChild(document.createElement('br'))
+  return paragraph
+}
+
+/** 把光标放到段落开头。 */
+function caretInParagraph(paragraph, offset = 0) {
+  const body = bodyNode.value
+  if (!body) return
+  body.focus()
+  const textNode =
+    paragraph.firstChild && paragraph.firstChild.nodeType === Node.TEXT_NODE ? paragraph.firstChild : null
+  const range = document.createRange()
+  if (textNode) range.setStart(textNode, Math.min(offset, textNode.textContent.length))
+  else range.setStart(paragraph, 0)
+  range.collapse(true)
+  const selection = window.getSelection()
+  selection.removeAllRanges()
+  selection.addRange(range)
+}
+
+/**
+ * 光标在待办文本里按回车：不新增待办，而是拆出一个普通段落。
+ *
+ * - 光标在最前面：段落插在该条待办**之前**，待办原样保留；
+ * - 光标在最后面：段落插在该条待办**之后**；
+ * - 光标在中间：前半段留在待办里，后半段放进新段落；
+ * - 空待办：删掉空方框，原位置换成空段落。
+ *
+ * 待办列表会按需拆成前后两段，保证顺序和结构不变。
+ * @param {KeyboardEvent} event 键盘事件
+ * @returns {boolean} 是否已处理（处理过就不再走浏览器默认行为）
+ */
+function handleTaskEnter(event) {
+  const selection = window.getSelection()
+  if (!selection || !selection.rangeCount) return false
+  const range = selection.getRangeAt(0)
+  const anchor = range.startContainer
+  const element = anchor.nodeType === Node.ELEMENT_NODE ? anchor : anchor.parentElement
+  const item = element ? element.closest('li.task') : null
+  let textSpan = element ? element.closest('.task__text') : null
+  if (!textSpan && item) textSpan = item.querySelector('.task__text')
+  const list = item ? item.parentElement : null
+  if (!item || !textSpan || !list) return false
+
+  event.preventDefault()
+  pushHistory() // 操作前状态
+
+  const full = textSpan.textContent || ''
+  let before = ''
+  if (textSpan.contains(range.startContainer)) {
+    const beforeRange = range.cloneRange()
+    beforeRange.selectNodeContents(textSpan)
+    beforeRange.setEnd(range.startContainer, range.startOffset)
+    before = beforeRange.toString()
+  }
+  const after = full.slice(before.length)
+
+  // 当前条目之后的所有兄弟条目（拆列表时原样搬走）
+  const following = []
+  let sibling = item.nextElementSibling
+  while (sibling) {
+    following.push(sibling)
+    sibling = sibling.nextElementSibling
+  }
+
+  const moveFollowingAfter = (paragraph) => {
+    if (!following.length) return
+    const newList = list.cloneNode(false)
+    following.forEach((node) => newList.appendChild(node))
+    paragraph.after(newList)
+  }
+
+  let paragraph = null
+
+  if (!full) {
+    // 空待办：原地换成空段落
+    paragraph = buildParagraph()
+    list.after(paragraph)
+    item.remove()
+    if (!list.querySelector('li')) list.remove()
+    moveFollowingAfter(paragraph)
+  } else if (!before) {
+    // 光标在最前：段落插在这一条之前，待办保留
+    paragraph = buildParagraph()
+    const newList = list.cloneNode(false)
+    newList.appendChild(item)
+    following.forEach((node) => newList.appendChild(node))
+    list.after(newList)
+    newList.before(paragraph)
+    if (!list.querySelector('li')) list.remove()
+  } else if (!after) {
+    // 光标在最后：段落插在这一条之后
+    paragraph = buildParagraph()
+    list.after(paragraph)
+    moveFollowingAfter(paragraph)
+  } else {
+    // 光标在中间：拆成"前半段待办 + 后半段正文"
+    paragraph = buildParagraph(after)
+    textSpan.textContent = before
+    list.after(paragraph)
+    moveFollowingAfter(paragraph)
+  }
+
+  caretInParagraph(paragraph, 0)
+  dirty.value = true
+  pushHistory() // 操作后状态
+  scheduleSave()
+  return true
+}
+
+/**
+ * 正文键盘操作：
+ * - Ctrl/Cmd+Z、Ctrl+Shift+Z / Ctrl+Y：走自建历史，结构操作也能撤销；
+ * - 回车：待办里不新增待办，而是拆出一个普通段落；
+ * - 退格/删除：空待办直接删掉（方框聚焦或光标在空文本里都可）。
+ * @param {KeyboardEvent} event 键盘事件
+ */
+function onBodyKeydown(event) {
+  const mod = event.metaKey || event.ctrlKey
+  if (mod && !event.altKey && (event.key === 'z' || event.key === 'Z')) {
+    event.preventDefault()
+    if (event.shiftKey) redoBody()
+    else undoBody()
+    return
+  }
+  if (mod && !event.altKey && (event.key === 'y' || event.key === 'Y')) {
+    event.preventDefault()
+    redoBody()
+    return
+  }
+
+  const selection = window.getSelection()
+  const anchor = selection && selection.anchorNode
+  const element = anchor ? (anchor.nodeType === Node.ELEMENT_NODE ? anchor : anchor.parentElement) : null
+
+  if (event.key === 'Backspace' || event.key === 'Delete') {
+    // 复选框在 contenteditable 里聚焦时，Chrome 会把键盘事件的 target 重定向到
+    // 编辑区宿主，selection 还停在上一次光标处；所以先看 activeElement。
+    const active = document.activeElement
+    const activeItem =
+      active instanceof HTMLInputElement && active.type === 'checkbox'
+        ? active.closest('li.task')
+        : null
+    let item = activeItem
+    if (!item) {
+      item = element ? element.closest('li.task') : null
+    }
+    if (!item) return
+    const text = item.querySelector('.task__text')
+    const content = ((text && text.textContent) || '').replace(/\u00a0/g, '').trim()
+    if (!content) {
+      event.preventDefault()
+      removeTaskItem(item)
+    }
+    return
+  }
+
+  // 回车：待办里拆段落；普通段落交给浏览器默认行为
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    handleTaskEnter(event)
+  }
 }
 
 /**
@@ -695,6 +1143,15 @@ onBeforeUnmount(() => {
         <p class="note-meta mono">{{ metaLine }}</p>
         <div class="note-editor__actions">
           <span class="note-status mono" :data-tone="statusTone || null">{{ statusText }}</span>
+          <button
+            v-if="active"
+            type="button"
+            class="btn btn--ghost btn--sm"
+            title="插入一条可勾选的待办"
+            @click="insertTask"
+          >
+            <Icon name="check" :size="14" />待办
+          </button>
           <button type="button" class="btn btn--primary btn--sm note-create" @click="openCreate">
             <Icon name="plus" :size="14" />新建笔记
           </button>
@@ -756,8 +1213,11 @@ onBeforeUnmount(() => {
           class="note-body"
           contenteditable="true"
           spellcheck="false"
-          @input="scheduleSave"
+          @input="onBodyInput"
           @change="onBodyChange"
+          @click="onBodyClick"
+          @keydown="onBodyKeydown"
+          @focusout="onBodyFocusOut"
           @blur="flushOnBlur"
         ></div>
       </article>
