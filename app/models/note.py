@@ -1,4 +1,4 @@
-"""内容域模型：Notebook / Note / Tag / NoteTag。"""
+"""内容域模型：Note / Tag / NoteTag / Todo。"""
 
 from __future__ import annotations
 
@@ -21,19 +21,6 @@ from app.db.base import Base, CreatedMixin, TimestampMixin
 DEFAULT_NOTE_TITLE = "无标题笔记"
 
 
-class Notebook(Base, CreatedMixin):
-    """笔记分类（工作 / 读书 / 生活 / 灵感）。"""
-
-    __tablename__ = "notebook"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    user_id: Mapped[int] = mapped_column(
-        ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True
-    )
-    name: Mapped[str] = mapped_column(String(32), nullable=False)
-    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-
-
 class Note(Base, TimestampMixin):
     """笔记主体：Markdown 源，HTML 由服务层渲染，不落库。"""
 
@@ -45,9 +32,6 @@ class Note(Base, TimestampMixin):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     user_id: Mapped[int] = mapped_column(
         ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True
-    )
-    notebook_id: Mapped[int | None] = mapped_column(
-        ForeignKey("notebook.id", ondelete="SET NULL"), nullable=True
     )
     title: Mapped[str] = mapped_column(String(200), nullable=False, default=DEFAULT_NOTE_TITLE)
     content_md: Mapped[str] = mapped_column(Text, nullable=False, default="")
@@ -110,4 +94,4 @@ class Todo(Base, CreatedMixin):
     day: Mapped[str] = mapped_column(String(10), nullable=False, default="")
 
 
-__all__ = ["Notebook", "Note", "Tag", "NoteTag", "Todo", "DEFAULT_NOTE_TITLE"]
+__all__ = ["Note", "Tag", "NoteTag", "Todo", "DEFAULT_NOTE_TITLE"]

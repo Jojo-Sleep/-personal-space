@@ -1,7 +1,6 @@
 """备忘录标签域（R2 后端）：标签 CRUD + 真标签过滤 + `counts` 结构 + 笔记↔标签绑定。
 
 种子事实（`seed.py` 的 `_seed_notes()`，全库 96 篇）：
-- 笔记本：工作 44 / 读书 28 / 生活 24
 - 标签：工作 44、生活 29（24 篇生活 + 5 篇读书）、读书 28、会议 14、设计 11、灵感 5
 - 「设计」那 11 篇（工作笔记本里 index%4==0）**同时都带「工作」**，所以删「设计」
   时 `orphan_notes == 0`；删「工作」时 `orphan_notes == 22`（44 − 22 篇有第二标签）。
@@ -71,7 +70,7 @@ async def test_tags_list_sorted_by_count(auth_client, client):
 
 
 async def test_counts_field_matches_chips(auth_client):
-    """`counts`：`all` / `untagged` / `tags[]` / `notebooks[]` 四件齐且数字对得上。"""
+    """`counts`：`all` / `untagged` / `tags[]` 三件齐且数字对得上。"""
     http_client = await auth_client(LIN_EMAIL)
 
     data = data_of(await http_client.get("/api/notes"))
@@ -87,20 +86,16 @@ async def test_counts_field_matches_chips(auth_client):
         ("设计", 11),
         ("灵感", 5),
     ]
-    assert [(item["name"], item["count"]) for item in counts["notebooks"]] == [
-        ("工作", 44),
-        ("读书", 28),
-        ("生活", 24),
-    ]
 
 
-async def test_counts_by_tag_semantics_frozen(auth_client):
-    """护栏：`counts_by_tag` 仍是**笔记本**计数，`active_default_id` / 分页默认值不变。"""
+async def test_list_defaults_unchanged(auth_client):
+    """护栏：列表默认值不变，且不再返回 notebook 口径字段。"""
     http_client = await auth_client(LIN_EMAIL)
 
     data = data_of(await http_client.get("/api/notes"))
 
-    assert data["counts_by_tag"] == {"全部": 96, "工作": 44, "读书": 28, "生活": 24}
+    assert "counts_by_tag" not in data
+    assert "notebook" not in data
     assert data["active_default_id"] == 1, "无 ?note= 时应默认打开主角笔记"
     assert len(data["items"]) == 30, "默认 per_page=30（前端分页依赖它）"
 
@@ -111,7 +106,7 @@ async def test_counts_by_tag_semantics_frozen(auth_client):
 
 
 async def test_tag_filter_meeting_is_14(auth_client):
-    """`?tag=会议` → 14 条，且每条都真的带「会议」（旧实现按 notebook 匹配会回 0 条）。"""
+    """`?tag=会议` → 14 条，且每条都真的带「会议」。"""
     http_client = await auth_client(LIN_EMAIL)
 
     data = data_of(await http_client.get("/api/notes", params={"tag": "会议"}))
@@ -122,23 +117,13 @@ async def test_tag_filter_meeting_is_14(auth_client):
 
 
 async def test_tag_filter_life_is_29_not_24(auth_client):
-    """`?tag=生活` → 29 条（24 篇生活笔记本 + 5 篇带「生活」标签的读书笔记）。"""
+    """`?tag=生活` → 29 条（24 篇生活标签 + 5 篇带「生活」标签的读书笔记）。"""
     http_client = await auth_client(LIN_EMAIL)
 
     data = data_of(await http_client.get("/api/notes", params={"tag": "生活"}))
 
-    assert len(data["items"]) == 29, "标签口径应为 29；若回 24 说明走了 notebook 分支"
+    assert len(data["items"]) == 29, "标签口径应为 29"
     assert all("生活" in item["tags"] for item in data["items"])
-
-
-async def test_notebook_param_filters_by_notebook(auth_client):
-    """`?notebook=工作` → 44 条（笔记本维度单独成参数，不再借道 `tag`）。"""
-    http_client = await auth_client(LIN_EMAIL)
-
-    data = data_of(await http_client.get("/api/notes", params={"notebook": "工作"}))
-
-    assert len(data["items"]) == 30, "44 条要分页，第一页仍是 30"
-    assert data["notebook"] == "工作"
 
 
 async def test_tag_filter_unknown_returns_empty(auth_client):
@@ -163,7 +148,7 @@ async def test_untagged_view_empty_for_seed(auth_client):
 
 
 # ---------------------------------------------------------------------------
-# 8–10：新建笔记带标签 / 不带标签 / 笔记本默认值
+# 8–9：新建笔记带标签 / 不带标签
 # ---------------------------------------------------------------------------
 
 
@@ -179,7 +164,6 @@ async def test_create_note_with_new_tags_creates_rows(auth_client, dbsession):
     )
 
     assert created["tags"] == ["会议", "新标签QA"]
-    assert created["notebook_id"] is None, "不传 notebook_id 就是 null（Q4）"
     assert await _tag_rows(dbsession) == before + 1, "新标签必须落 tag 行，否则外键会炸"
     assert await _note_tags(http_client, created["id"]) == ["会议", "新标签QA"]
 
@@ -201,16 +185,6 @@ async def test_create_note_without_tags_stays_untagged(auth_client, dbsession):
     untagged = data_of(await http_client.get("/api/notes", params={"untagged": 1}))
     assert [item["id"] for item in untagged["items"]] == [created["id"]]
     assert untagged["counts"]["untagged"] == 1
-
-
-async def test_create_note_notebook_defaults_to_null(auth_client, dbsession):
-    """新建笔记的 `notebook_id` 落库是 `NULL`（不再兜底第一个笔记本）。"""
-    http_client = await auth_client(LIN_EMAIL)
-
-    created = data_of(await http_client.post("/api/notes", json={"title": "不属于任何笔记本"}))
-
-    notebook_id = await dbsession.scalar(select(Note.notebook_id).where(Note.id == created["id"]))
-    assert notebook_id is None
 
 
 # ---------------------------------------------------------------------------

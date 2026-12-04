@@ -255,14 +255,14 @@ DELETE FROM user_session;                 -- 或者在页面里点退出
 | 连接串 | `PS_DB_URL`，默认 `sqlite+aiosqlite:///<项目>/data/app.db` |
 | 时间存储 | 全部 **naive UTC**，展示统一转 UTC+8（`app/db/base.py`） |
 
-### 24 张表按业务域分组
+### 23 张表按业务域分组
 
 | 域 | 表 | 张数 |
 |---|---|---|
 | 账号 | `user` `user_session` `login_log` | 3 |
 | 空间 | `space` `space_member` `space_invite` `permission` | 4 |
 | 文件 | `file_node` `quota_usage` | 2 |
-| 内容 | `notebook` `note` `tag` `note_tag` `todo` | 5 |
+| 内容 | `note` `tag` `note_tag` `todo` | 4 |
 | 分享 | `share_link` | 1 |
 | 后台合规 | `admin_user` `audit_log` `review_item` `user_risk_stat` | 4 |
 | 运营 | `activity_log` `stat_snapshot` `risk_event` `outbox` `app_meta` | 5 |
@@ -280,8 +280,7 @@ DELETE FROM user_session;                 -- 或者在页面里点退出
 | `permission` | 4 | 4 | 只收窄，不授予 |
 | `file_node` | 380 | 380 | 328 个人未删 + 12 回收站 + 40 空间 |
 | `quota_usage` | 40 | 40 | 36 用户 + 4 空间 |
-| `notebook` | 4 | 4 | 工作 / 读书 / 生活 / 灵感 |
-| `note` | 96 | 96 | 44 工作 + 28 读书 + 24 生活 |
+| `note` | 96 | 96 | 工作 44 / 读书 28 / 生活 24（按标签） |
 | `tag` | 6 | 6 | |
 | `note_tag` | 131 | — | 多对多，按规则生成 |
 | `todo` | 4 | 4 | 3 条已完成 |
@@ -504,22 +503,12 @@ effective = role_mask & acl_mask      # 永远 ≤ role_mask，不可能越权
 
 ### 6.4 内容域
 
-#### `notebook` — 笔记分类
-
-| 字段 | 类型 | 约束 | 作用 |
-|---|---|---|---|
-| `id` | Integer | PK | |
-| `user_id` | Integer | FK→`user.id` CASCADE, index | **每个用户自己的分类**，不是全局分类 |
-| `name` | String(32) | NOT NULL | 工作 / 读书 / 生活 / 灵感 |
-| `sort_order` | Integer | NOT NULL | 侧栏顺序，用户拖拽后写这里 |
-
 #### `note` — 笔记主体
 
 | 字段 | 类型 | 约束 | 作用 |
 |---|---|---|---|
 | `id` | Integer | PK | |
 | `user_id` | Integer | FK→`user.id` CASCADE, index | |
-| `notebook_id` | Integer | FK→`notebook.id` **SET NULL** | 分类删了笔记不能跟着没 |
 | `title` | String(200) | NOT NULL | |
 | `content_md` | Text | NOT NULL | **只存 Markdown 源**，HTML 每次渲染现生成 |
 | `excerpt` | String(300) | NOT NULL | 列表两行摘要，写时算好 |

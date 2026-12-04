@@ -378,8 +378,6 @@ MAIN_NOTE_MD = """# 周会纪要 · 10月16日
 ```
 """
 
-NOTEBOOK_NAMES: tuple[str, ...] = ("工作", "读书", "生活", "灵感")
-
 TAG_NAMES: tuple[str, ...] = ("工作", "读书", "生活", "设计", "会议", "灵感")
 
 WORK_TITLES: tuple[str, ...] = (
@@ -1071,7 +1069,6 @@ __all__ = [
     "ACTIVITY_SEED",
     "MAIN_NOTE_TITLE",
     "MAIN_NOTE_MD",
-    "NOTEBOOK_NAMES",
     "TAG_NAMES",
     "WORK_TITLES",
     "READ_TITLES",

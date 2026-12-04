@@ -155,12 +155,13 @@ async def test_d1_greeting_and_supporting_blocks(auth_client):
 
 
 async def test_d3_note_list_totals_and_tag_chips(auth_client):
-    """D3 笔记列表：共 96 篇，标签 chip 44 / 28 / 24，默认打开主角笔记 id=1。"""
+    """D3 笔记列表：共 96 篇，标签 chip 按标签计数，默认打开主角笔记 id=1。"""
     http_client = await auth_client(LIN_EMAIL)
 
     data = data_of(await http_client.get("/api/notes"))
 
-    assert data["counts_by_tag"] == {"全部": 96, "工作": 44, "读书": 28, "生活": 24}
+    assert data["counts"]["all"] == 96
+    assert {"name": "工作", "count": 44} in data["counts"]["tags"]
     assert data["active_default_id"] == 1, "无 ?note= 时应默认打开主角笔记"
     assert len(data["items"]) == 30, "第一页 30 张卡片（后端分页）"
     assert all(item["title"] and item["time_text"] for item in data["items"])

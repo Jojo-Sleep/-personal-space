@@ -32,7 +32,6 @@ from app.models import (
     FileNode,
     LoginLog,
     Note,
-    Notebook,
     NoteTag,
     Outbox,
     Permission,
@@ -834,19 +833,6 @@ async def _seed_notes(
     if await _count(db, Note) > 0 or not users:
         return
     user_id = users["lin"]
-    notebooks: list[Notebook] = []
-    for order, name in enumerate(C.NOTEBOOK_NAMES, start=1):
-        notebooks.append(
-            Notebook(
-                id=order,
-                user_id=user_id,
-                name=name,
-                sort_order=order,
-                created_at=anchor - timedelta(days=200),
-            )
-        )
-    db.add_all(notebooks)
-    await db.flush()
 
     tags: list[Tag] = []
     for index, name in enumerate(C.TAG_NAMES, start=1):
@@ -855,7 +841,6 @@ async def _seed_notes(
     await db.flush()
 
     tag_id = {tag.name: tag.id for tag in tags}
-    notebook_id = {book.name: book.id for book in notebooks}
 
     work_titles = [C.MAIN_NOTE_TITLE, "深色模式设计要点"] + _extend(C.WORK_TITLES[2:], 42)
     read_titles = ["读书笔记 ·《置身事内》"] + _extend(C.READ_TITLES[1:], 27)
@@ -876,7 +861,7 @@ async def _seed_notes(
 
     notes: list[Note] = []
     links: list[NoteTag] = []
-    for index, (title, notebook_name, _order) in enumerate(plan, start=1):
+    for index, (title, tag_name, _order) in enumerate(plan, start=1):
         if title == C.MAIN_NOTE_TITLE:
             content = C.MAIN_NOTE_MD
             word_count = 328
@@ -898,7 +883,6 @@ async def _seed_notes(
             Note(
                 id=index,
                 user_id=user_id,
-                notebook_id=notebook_id[notebook_name],
                 title=title[:200],
                 content_md=content,
                 excerpt=_excerpt(content),
@@ -912,15 +896,15 @@ async def _seed_notes(
                 updated_at=updated,
             )
         )
-        base_tag = tag_id[notebook_name]
+        base_tag = tag_id[tag_name]
         links.append(NoteTag(note_id=index, tag_id=base_tag))
-        if notebook_name == "工作" and index % 3 == 0:
+        if tag_name == "工作" and index % 3 == 0:
             links.append(NoteTag(note_id=index, tag_id=tag_id["会议"]))
-        if notebook_name == "工作" and index % 4 == 0:
+        if tag_name == "工作" and index % 4 == 0:
             links.append(NoteTag(note_id=index, tag_id=tag_id["设计"]))
-        if notebook_name == "生活" and index % 5 == 0:
+        if tag_name == "生活" and index % 5 == 0:
             links.append(NoteTag(note_id=index, tag_id=tag_id["灵感"]))
-        if notebook_name == "读书" and index % 6 == 0:
+        if tag_name == "读书" and index % 6 == 0:
             links.append(NoteTag(note_id=index, tag_id=tag_id["生活"]))
 
     db.add_all(notes)

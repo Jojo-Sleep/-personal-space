@@ -411,9 +411,9 @@ Body 有两种形态，前端按文件类型只给一个：
 
 | 方法 | 路径 | 鉴权 | 说明 |
 |---|---|---|---|
-| GET | `/api/notes` | 登录 | 列表 + 计数，参数 `tag` / `notebook` / `untagged` / `q` / `page` |
+| GET | `/api/notes` | 登录 | 列表 + 计数，参数 `tag` / `untagged` / `q` / `page` |
 | GET | `/api/notes/{note_id}` | 登录 | 单篇（含渲染后的 `html`、`meta_line`） |
-| POST | `/api/notes` | 登录 | 新建，参数 `title?` / `content_md?` / `notebook_id?` / `tags?` |
+| POST | `/api/notes` | 登录 | 新建，参数 `title?` / `content_md?` / `tags?` |
 | PUT | `/api/notes/{note_id}` | 登录 | 自动保存，参数 `title?` / `content_md?` / `tags?`（三者至少一个，否则 422） |
 | DELETE | `/api/notes/{note_id}` | 登录 | 软删除（写 `deleted_at`，不进回收站、不可在界面上还原） |
 | GET | `/api/tags` | 登录 | 标签列表 + 每个标签的笔记数 |
@@ -432,12 +432,11 @@ Body 有两种形态，前端按文件类型只给一个：
   `watch(route.fullPath)`），于是状态没复位、用户再点删除就拿到第二个 404 ——
   完整复现与 11 个可达场景见 `docs/debug-notes-404.md`。
 
-#### GET /api/notes（筛选参数与两种计数）
+#### GET /api/notes（筛选参数与计数）
 
 | 参数 | 类型 | 说明 |
 |---|---|---|
 | `tag` | string | **真标签过滤**（按 `tag.name` 精确匹配）。`全部` / `all` 视为"不筛标签" |
-| `notebook` | string | 按**笔记本**名过滤（`笔记本` 与 `标签` 是两套独立维度，名字碰巧相同不代表同一件事） |
 | `untagged` | `0` \| `1` | `1` = 只看**一个标签都没有**的笔记（「其他」视图，SQL 用 `NOT EXISTS`） |
 | `q` | string | 标题 + 正文关键词 |
 | `page` | int | 页号，从 1 开始；**`per_page` 固定 30**，不接受客户端改 |
@@ -447,24 +446,15 @@ Body 有两种形态，前端按文件类型只给一个：
 ```json
 { "items": [ { "id": 1, "title": "…", "excerpt": "…", "updated_at": "…",
                "time_text": "2 天前", "tags": ["会议", "设计"], "words": 328 } ],
-  "counts_by_tag": { "全部": 96, "工作": 44, "读书": 28, "生活": 24 },
   "counts": {
     "all": 96, "untagged": 0,
-    "tags": [ {"name": "工作", "count": 44}, {"name": "生活", "count": 29} ],
-    "notebooks": [ {"name": "工作", "count": 44} ]
+    "tags": [ {"name": "工作", "count": 44}, {"name": "生活", "count": 29} ]
   },
-  "tag": "会议", "notebook": "", "untagged": 0, "q": "", "page": 1,
+  "tag": "会议", "untagged": 0, "q": "", "page": 1,
   "active_default_id": 1 }
 ```
 
-**两个计数并存，口径不同，别混用**：
-
-| 字段 | 口径 | 状态 |
-|---|---|---|
-| `counts_by_tag` | **笔记本**计数（`全部` + 工作/读书/生活） | **冻结字段**，为兼容老前端与老测试保留，本轮不改、不要拿它喂标签 chips |
-| `counts` | 真标签计数 + 「其他」 + 笔记本 | 新增，R2 之后 chips / 标签管理器只认这个 |
-
-- `counts.all` / `counts.untagged` / `counts.tags[].count` / `counts.notebooks[].count` **一律排除软删笔记**
+- `counts.all` / `counts.untagged` / `counts.tags[].count` **一律排除软删笔记**
   （`note.deleted_at IS NOT NULL`）——否则「工作」chip 会显示 44 而点进去只有 43 条。
 - 一条笔记可以同时属于多个标签，所以 `sum(counts.tags[].count)` **可能大于** `counts.all`，这是正常的。
 - `active_default_id` 保留：它只认 `id=1` 存在且未删，与当前筛选无关。
@@ -566,13 +556,12 @@ Body 有两种形态，前端按文件类型只给一个：
 |---|---|---|
 | `title` | string | 空则「无标题笔记」 |
 | `content_md` | string | 正文（Markdown），默认 `""` |
-| `notebook_id` | int \| null | **不再兜底第一个笔记本**，缺省 = `null` |
 | `tags` | string[] | 标签**名**（不是 id）；逐个 `get_or_create` 后批量插 `note_tag` |
 
 ```json
 // 请求 {"title":"评审复盘","content_md":"## 结论\n…","tags":["会议","复盘"]}
 { "code": "OK", "data": {
-  "id": 97, "title": "评审复盘", "tags": ["会议", "复盘"], "notebook_id": null
+  "id": 97, "title": "评审复盘", "tags": ["会议", "复盘"]
 }, "message": "" }
 ```
 

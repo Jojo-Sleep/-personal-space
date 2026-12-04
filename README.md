@@ -211,7 +211,7 @@ app/
   security.py      argon2 密码哈希、会话签名、Cookie、同源校验、限流计数
   errors.py        AppError 及 404/403/422/409 子类
   db/              base（声明基类/演示时钟/dump_json）、session（WAL 引擎）、seed、seed_content
-  models/          24 张表：user / note / file / space（含 space_invite）/ share / ops / admin
+  models/          23 张表：user / note / file / space（含 space_invite）/ share / ops / admin
   services/        quota / audit（哈希链）/ file / office（docx·xlsx·pptx 生成与抽取）/ note / space / share / permission / invite / stats / admin / review
   api/             JSON 接口：auth / misc / file / note / space（含邀请与 /join）/ admin / share
   web/             media.py：缩略图 + 审计 CSV（仅此两条非 JSON 端点）

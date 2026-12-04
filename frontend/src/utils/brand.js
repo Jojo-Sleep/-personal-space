@@ -59,5 +59,5 @@ export const PLACEHOLDER_TEMPLATE = (feature, dependency) =>
     dependency || '对应的外部服务'
   }，当前展示为占位逻辑。`
 
-/** 备忘录标签兜底（真值来自 `/api/notes` 的 `counts_by_tag`）。 */
+/** 备忘录标签兜底（真值来自 `/api/notes` 的 `counts.tags`）。 */
 export const TAG_CHIPS_FALLBACK = Object.freeze(['全部', '工作', '读书', '生活'])

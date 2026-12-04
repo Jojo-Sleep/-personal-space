@@ -15,7 +15,7 @@ from markdown_it import MarkdownIt
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.note import Note, Notebook, NoteTag, Tag
+from app.models.note import Note, NoteTag, Tag
 
 # 只开 commonmark + 表格 + 删除线；不允许裸 HTML（内容来自用户输入）
 _md = (
@@ -101,22 +101,20 @@ async def list_notes(
     user_id: int,
     *,
     tag: str | None = None,
-    notebook: str | None = None,
     untagged: bool = False,
     q: str | None = None,
     page: int = 1,
     per_page: int = 30,
 ) -> list[Note]:
-    """按标签 / 笔记本 / 关键词列出笔记（标题 + 正文子串匹配）。
+    """按标签 / 关键词列出笔记（标题 + 正文子串匹配）。
 
-    三个筛选维度互相排斥的只有 `untagged`：它表示「一篇标签都没有」，
+    两个筛选维度互相排斥的只有 `untagged`：它表示「一篇标签都没有」，
     与 `tag` 同时出现时以 `untagged` 为准（前端「其他」视图不会带 `tag`）。
 
     Args:
         db: 会话。
         user_id: 当前用户。
         tag: **标签名**精确过滤（`全部` / `all` 视为不过滤）。
-        notebook: **笔记本名**过滤（原来的 `?tag=工作` 走的是这条语义，现已拆开）。
         untagged: 只看没有标签的笔记。
         q: 标题 + 正文关键词。
         page: 页号（从 1 开始）。
@@ -133,16 +131,11 @@ async def list_notes(
         )
         stmt = stmt.where(~has_tag)
     elif tag and tag not in ("all", "全部"):
-        # 真标签过滤：先按名字精确拿 tag，再连 note_tag。
-        # 旧实现先拿 notebook 名匹配，导致「会议」这种纯标签永远 0 条。
+        # 按标签名精确拿 tag，再连 note_tag。
         stmt = (
             stmt.join(NoteTag, NoteTag.note_id == Note.id)
             .join(Tag, Tag.id == NoteTag.tag_id)
             .where(Tag.user_id == user_id, Tag.name == tag)
-        )
-    if notebook:
-        stmt = stmt.join(Notebook, Notebook.id == Note.notebook_id).where(
-            Notebook.user_id == user_id, Notebook.name == notebook
         )
     if q:
         keyword = f"%{q.strip()}%"
@@ -213,26 +206,6 @@ async def count_notes(db: AsyncSession, user_id: int) -> int:
         .where(Note.user_id == user_id, Note.deleted_at.is_(None))
     )
     return int(total.scalar_one() or 0)
-
-
-async def counts_by_tag(db: AsyncSession, user_id: int) -> dict[str, int]:
-    """chips 计数：`全部` + 各**笔记本**（工作/读书/生活）的笔记数。
-
-    设计稿 chips 是「全部 / 工作 / 读书 / 生活」，对应笔记本而不是标签；
-    标签命中（搜索第三组）仍由 `tag_hits` 负责。
-    """
-    total = await count_notes(db, user_id)
-    rows = await db.execute(
-        select(Notebook.name, func.count(Note.id))
-        .join(Note, Note.notebook_id == Notebook.id)
-        .where(Notebook.user_id == user_id, Note.deleted_at.is_(None))
-        .group_by(Notebook.name)
-        .order_by(Notebook.sort_order)
-    )
-    counts = {"全部": total}
-    for name, value in rows.all():
-        counts[str(name)] = int(value)
-    return counts
 
 
 async def tags_of(db: AsyncSession, note_id: int) -> list[str]:
@@ -323,13 +296,11 @@ __all__ = [
     "list_notes",
     "recent_notes",
     "count_notes",
-    "counts_by_tag",
     "tags_of",
     "tags_for_notes",
     "search_notes",
     "tag_hits",
     "snippet",
-    "default_notebook",
     "create_note",
     "save_note",
     "soft_delete",
@@ -349,7 +320,6 @@ __all__ = [
     "delete_tag",
     "set_note_tags",
     "count_untagged",
-    "notebooks_with_counts",
     "counts_summary",
 ]
 
@@ -359,38 +329,24 @@ __all__ = [
 # ---------------------------------------------------------------------------
 
 
-async def default_notebook(db: AsyncSession, user_id: int) -> int | None:
-    """取用户第一个笔记本（默认「工作」）。"""
-    result = await db.execute(
-        select(Notebook.id)
-        .where(Notebook.user_id == user_id)
-        .order_by(Notebook.sort_order.asc(), Notebook.id.asc())
-        .limit(1)
-    )
-    return result.scalar_one_or_none()
-
-
 async def create_note(
     db: AsyncSession,
     user_id: int,
     *,
     title: str | None = None,
-    notebook_id: int | None = None,
     content_md: str = "",
     tags: list[str] | None = None,
     commit: bool = True,
 ) -> Note:
     """新建笔记（默认「无标题笔记」）。
 
-    `notebook_id` 缺省就是 `None`（Q4：不再自动塞进第一个笔记本）——
-    「没有笔记本」是合法状态，笔记靠标签归类，「其他」视图 = 无标签。
+    笔记靠标签归类，「其他」视图 = 无标签。
     `tags` 传的是**标签名**，逐个 `get_or_create` 后批量写 `note_tag`。
 
     Args:
         db: 会话。
         user_id: 当前用户。
         title: 标题，空则「无标题笔记」。
-        notebook_id: 所属笔记本 id，`None` = 不归类。
         content_md: 正文 Markdown。
         tags: 标签名列表（可为空）。
         commit: 是否提交事务。
@@ -403,7 +359,6 @@ async def create_note(
     clean = (title or "").strip() or "无标题笔记"
     note = Note(
         user_id=user_id,
-        notebook_id=notebook_id,
         title=clean[:200],
         content_md=content_md or "",
         excerpt=make_excerpt(content_md or ""),
@@ -831,27 +786,10 @@ async def count_untagged(db: AsyncSession, user_id: int) -> int:
     return int(total.scalar_one() or 0)
 
 
-async def notebooks_with_counts(db: AsyncSession, user_id: int) -> list[dict[str, object]]:
-    """笔记本 + 其未删除笔记数（`counts.notebooks`，不含「全部」槽位）。"""
-    rows = await db.execute(
-        select(Notebook.name, func.count(Note.id))
-        .join(Note, Note.notebook_id == Notebook.id)
-        .where(Notebook.user_id == user_id, Note.deleted_at.is_(None))
-        .group_by(Notebook.name)
-        .order_by(Notebook.sort_order)
-    )
-    return [{"name": str(name), "count": int(count)} for name, count in rows.all()]
-
-
 async def counts_summary(db: AsyncSession, user_id: int) -> dict[str, object]:
-    """`GET /api/notes` 的 `counts` 字段：{all, untagged, tags[], notebooks[]}。
-
-    与 `counts_by_tag` **并存**：后者是历史冻结字段（笔记本计数 + 「全部」），
-    前者是给 chips / 标签管理器用的新结构。
-    """
+    """`GET /api/notes` 的 `counts` 字段：{all, untagged, tags[]}。"""
     return {
         "all": await count_notes(db, user_id),
         "untagged": await count_untagged(db, user_id),
         "tags": [{"name": item["name"], "count": item["count"]} for item in await list_tags(db, user_id)],
-        "notebooks": await notebooks_with_counts(db, user_id),
     }

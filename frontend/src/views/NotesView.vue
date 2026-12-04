@@ -13,8 +13,7 @@
  * - chips 的数字**只来自** `GET /api/notes` 的 `counts`（`all` / `untagged` / `tags[]`），
  *   前端一个数都不算——"chip 数字 = 点进去的条数"是这条铁律的自证方式；
  * - chips 顺序固定为 `全部 → 其他（>0 才出现）→ 各标签按 count 降序`；
- *   旧常量 `TAG_CHIPS_FALLBACK`（`utils/brand.js`）保留但**不再使用**；
- * - `counts_by_tag` 是**冻结字段**（笔记本计数），继续原样保留，别拿它喂 chips。
+ *   旧常量 `TAG_CHIPS_FALLBACK`（`utils/brand.js`）保留但**不再使用**。
  *
  * 移动端复用 `app.css` 的 `.notes-shell--detail` 机制：列表与编辑器互斥显示，不另写一套布局。
  */
@@ -48,7 +47,7 @@ const toast = useToastStore()
 const ui = useUiStore()
 
 const items = ref([])
-/** `GET /api/notes` 的 `counts`：`{all, untagged, tags[{name,count}], notebooks[]}`。 */
+/** `GET /api/notes` 的 `counts`：`{all, untagged, tags[{name,count}]}`。 */
 const summary = ref({})
 /** `GET /api/tags` 的 `items`：带 `id` 且含 `count = 0` 的新标签（两个弹窗用）。 */
 const tagList = ref([])

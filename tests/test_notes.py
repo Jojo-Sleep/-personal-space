@@ -78,14 +78,14 @@ async def test_search_hits_chinese_keyword(auth_client):
 
 
 async def test_tag_filter_reduces_list(auth_client):
-    """标签筛选：`?tag=工作` 的条目都带该标签，条数与 `counts_by_tag` 对应。"""
+    """标签筛选：`?tag=工作` 的条目都带该标签，条数与 `counts.tags` 对应。"""
     http_client = await auth_client(LIN_EMAIL)
 
     data = data_of(await http_client.get("/api/notes", params={"tag": "工作"}))
 
     assert data["tag"] == "工作"
     assert all("工作" in item["tags"] for item in data["items"])
-    assert data["counts_by_tag"]["工作"] == 44
+    assert next(tag for tag in data["counts"]["tags"] if tag["name"] == "工作")["count"] == 44
 
 
 async def test_create_then_delete_note_disappears_from_list(auth_client):

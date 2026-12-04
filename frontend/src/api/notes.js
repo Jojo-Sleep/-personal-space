@@ -5,10 +5,10 @@ import { del, get, patch, post, put } from './http'
 /**
  * 列表 + 标签计数 + 搜索。
  *
- * 三个筛选参数各管一件事：`tag` = 标签名；`notebook` = 笔记本名；
+ * 两个筛选参数各管一件事：`tag` = 标签名；
  * `untagged = 1` = 只看没有任何标签的笔记（「其他」视图）。
- * @param {{tag?: string, notebook?: string, untagged?: number, q?: string, page?: number}} params 参数
- * @returns {Promise<object>} `{items, counts_by_tag, counts, tag, notebook, untagged, q, page, active_default_id}`
+ * @param {{tag?: string, untagged?: number, q?: string, page?: number}} params 参数
+ * @returns {Promise<object>} `{items, counts, tag, untagged, q, page, active_default_id}`
  */
 export function listNotes(params = {}) {
   return get('/api/notes', params)
@@ -25,8 +25,8 @@ export function noteDetail(id) {
 
 /**
  * 新建笔记。
- * @param {{title?: string, content_md?: string, tags?: string[], notebook_id?: number|null}} payload 参数
- * @returns {Promise<{id: number, title: string, tags: string[], notebook_id: number|null}>} 结果
+ * @param {{title?: string, content_md?: string, tags?: string[]}} payload 参数
+ * @returns {Promise<{id: number, title: string, tags: string[]}>} 结果
  */
 export function createNote(payload = {}) {
   return post('/api/notes', payload)

@@ -37,7 +37,7 @@ from app.models.file import (
     FileNode,
     QuotaUsage,
 )
-from app.models.note import DEFAULT_NOTE_TITLE, Note, Notebook, NoteTag, Tag, Todo
+from app.models.note import DEFAULT_NOTE_TITLE, Note, NoteTag, Tag, Todo
 from app.models.ops import (
     ACT_COMMENT_ADDED,
     ACT_FILE_DELETE,
@@ -113,7 +113,6 @@ ALL_MODELS = (
     User,
     UserSession,
     LoginLog,
-    Notebook,
     Note,
     Tag,
     NoteTag,
@@ -141,7 +140,6 @@ __all__ = [
     "User",
     "UserSession",
     "LoginLog",
-    "Notebook",
     "Note",
     "Tag",
     "NoteTag",

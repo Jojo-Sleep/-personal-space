@@ -128,9 +128,7 @@ async def _click_point(cdp, point_js: str) -> dict:
 async def test_chip_count_equals_tag_list_total(auth_client):
     """`counts.tags[i].count` 必须等于 `?tag=` 翻完所有页的实际条数。
 
-    这是 PRD §4.4 的硬规则（"chip 上的数字必须等于点进去后的条数"）。一旦有人把
-    chips 改回读 `counts_by_tag`（笔记本口径），「生活」会显示 24 而列表仍是 29，
-    这条立刻红。
+    这是 PRD §4.4 的硬规则（"chip 上的数字必须等于点进去后的条数"）。
     """
     client = await auth_client(LIN_EMAIL)
     data = data_of(await client.get("/api/notes"))
@@ -158,16 +156,12 @@ async def test_chip_count_equals_tag_list_total(auth_client):
 
 @pytest.mark.asyncio
 async def test_chip_count_equals_life_total_29(auth_client):
-    """「生活」是 29 而不是 24 —— 标签口径与笔记本口径的分水岭。"""
+    """「生活」标签条数应为 29。"""
     client = await auth_client(LIN_EMAIL)
     counts = data_of(await client.get("/api/notes"))["counts"]
     life = next(tag for tag in counts["tags"] if tag["name"] == "生活")
     assert life["count"] == 29, f"「生活」标签条数应为 29，实际 {life['count']}"
     assert len(await _collect_notes(client, tag="生活")) == 29
-
-    # 冻结字段仍是笔记本口径（24），两套口径互不影响
-    data = data_of(await client.get("/api/notes"))
-    assert data["counts_by_tag"] == {"全部": 96, "工作": 44, "读书": 28, "生活": 24}
 
 
 # ---------------------------------------------------------------------------

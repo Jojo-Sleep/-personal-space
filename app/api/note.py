@@ -79,7 +79,6 @@ def _tag_names(body: dict[str, Any], *, present: bool | None = None) -> list[str
 async def list_notes(
     request: Request,
     tag: str = "",
-    notebook: str = "",
     untagged: int = 0,
     q: str = "",
     page: int = 1,
@@ -88,15 +87,13 @@ async def list_notes(
 ):
     """列表 + 计数 + 搜索（标题与正文）。
 
-    三个筛选参数各管一件事：`tag` = **标签名**；`notebook` = 笔记本名；
-    `untagged=1` = 只看无标签（「其他」视图）。旧的 `?tag=工作` 之所以还能用，
-    是因为种子里「工作」既是笔记本名也是标签名（44 篇两者重合）。
+    两个筛选参数各管一件事：`tag` = **标签名**；
+    `untagged=1` = 只看无标签（「其他」视图）。
     """
     items = await notesvc.list_notes(
         db,
         user.id,
         tag=tag or None,
-        notebook=notebook or None,
         untagged=bool(untagged),
         q=q or None,
         page=page,
@@ -112,12 +109,9 @@ async def list_notes(
     return json_ok(
         {
             "items": [_card(item, tags_map.get(item.id, [])) for item in items],
-            # 冻结字段：仍是**笔记本**计数（41/44/28/24 + 「全部」），别改成标签计数
-            "counts_by_tag": await notesvc.counts_by_tag(db, user.id),
-            # 新增：chips / 标签管理器用（all / untagged / tags[] / notebooks[]）
+            # chips / 标签管理器用（all / untagged / tags[]）
             "counts": await notesvc.counts_summary(db, user.id),
             "tag": tag,
-            "notebook": notebook,
             "untagged": int(bool(untagged)),
             "q": q,
             "page": page,
@@ -162,7 +156,6 @@ async def create_note(
         db,
         user.id,
         title=str(body.get("title") or "") or None,
-        notebook_id=int(body["notebook_id"]) if body.get("notebook_id") else None,
         content_md=str(body.get("content_md") or ""),
         tags=_tag_names(body),
     )
@@ -171,7 +164,6 @@ async def create_note(
             "id": note.id,
             "title": note.title,
             "tags": await notesvc.tags_of(db, note.id),
-            "notebook_id": note.notebook_id,
         }
     )
 
