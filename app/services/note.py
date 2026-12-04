@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import html
 import re
+from dataclasses import dataclass
 from typing import Iterable
 
 from markdown_it import MarkdownIt
@@ -160,6 +161,48 @@ async def recent_notes(db: AsyncSession, user_id: int, limit: int = 3) -> list[N
         .limit(limit)
     )
     return list(result.scalars().all())
+
+
+@dataclass(slots=True)
+class NoteTask:
+    """从笔记正文里抽取出的一条未完成待办（新增待办的来源项）。"""
+
+    note_id: int
+    note_title: str
+    line: int
+    title: str
+
+
+async def undone_tasks(
+    db: AsyncSession, user_id: int, note_limit: int = 20, limit: int = 8
+) -> list[NoteTask]:
+    """最近笔记里未勾选的待办，供首页「从备忘录选择」使用。
+
+    只扫最近 `note_limit` 篇笔记，避免全表扫描。
+    """
+    result = await db.execute(
+        select(Note.id, Note.title, Note.content_md)
+        .where(Note.user_id == user_id, Note.deleted_at.is_(None))
+        .order_by(Note.updated_at.desc())
+        .limit(note_limit)
+    )
+    tasks: list[NoteTask] = []
+    for note_id, title, content in result.all():
+        for line_no, line in enumerate((content or "").splitlines()):
+            match = _TASK_LINE.match(line.strip())
+            if match is None or match.group(1).lower() == "x":
+                continue
+            tasks.append(
+                NoteTask(
+                    note_id=int(note_id),
+                    note_title=title,
+                    line=line_no,
+                    title=match.group(2).strip(),
+                )
+            )
+            if len(tasks) >= limit:
+                return tasks
+    return tasks
 
 
 async def count_notes(db: AsyncSession, user_id: int) -> int:

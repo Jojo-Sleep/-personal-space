@@ -104,6 +104,10 @@ class Todo(Base, CreatedMixin):
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     due_date: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # 日常任务：每日 00:00 刷新后保留；普通任务刷新后清空
+    routine: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # 待办归属的本地日期（YYYY-MM-DD，UTC+8），用于判断是否跨天
+    day: Mapped[str] = mapped_column(String(10), nullable=False, default="")
 
 
 __all__ = ["Notebook", "Note", "Tag", "NoteTag", "Todo", "DEFAULT_NOTE_TITLE"]

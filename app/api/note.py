@@ -279,4 +279,27 @@ async def delete_tag(
     return json_ok(payload)
 
 
+@router.get("/note-tasks")
+async def list_note_tasks(
+    user: User = Depends(api_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """新增待办时的来源列表：最近笔记里未完成的 Markdown 待办。"""
+    tasks = await notesvc.undone_tasks(db, user.id, note_limit=20, limit=50)
+    return json_ok(
+        {
+            "items": [
+                {
+                    "note_id": task.note_id,
+                    "note_title": task.note_title,
+                    "line": task.line,
+                    "title": task.title,
+                }
+                for task in tasks
+            ],
+            "total": len(tasks),
+        }
+    )
+
+
 __all__ = ["router"]

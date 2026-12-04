@@ -46,6 +46,27 @@ async def get_session() -> AsyncIterator[AsyncSession]:
         yield session
 
 
+def ensure_schema(sync_conn: Any) -> None:
+    """轻量补偿迁移：`create_all` 只建新表，不会给已存在的表补列。
+
+    当前只有 `todo` 需要补偿（日常标记与归属日期）。SQLite 的
+    `ADD COLUMN ... NOT NULL DEFAULT` 是常量默认值，可安全重复执行前先查列。
+    """
+    if sync_conn.dialect.name != "sqlite":
+        return
+    columns = {row[1] for row in sync_conn.exec_driver_sql("PRAGMA table_info(todo)")}
+    if not columns:
+        return
+    if "routine" not in columns:
+        sync_conn.exec_driver_sql(
+            "ALTER TABLE todo ADD COLUMN routine BOOLEAN NOT NULL DEFAULT 0"
+        )
+    if "day" not in columns:
+        sync_conn.exec_driver_sql(
+            "ALTER TABLE todo ADD COLUMN day VARCHAR(10) NOT NULL DEFAULT ''"
+        )
+
+
 async def ping() -> bool:
     """轻量连通性检查（/healthz 使用）。"""
     try:
@@ -56,4 +77,4 @@ async def ping() -> bool:
         return False
 
 
-__all__ = ["engine", "SessionLocal", "get_session", "ping"]
+__all__ = ["engine", "SessionLocal", "get_session", "ensure_schema", "ping"]

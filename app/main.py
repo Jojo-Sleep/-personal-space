@@ -9,11 +9,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import timedelta
 from typing import Any
 
@@ -28,10 +29,11 @@ from app.api import ApiForbidden, ApiUnauthorized, json_err
 from app.api import router as api_router
 from app.config import DEFAULT_SECRET_KEY, settings
 from app.db.base import Base, app_time
-from app.db.session import SessionLocal, engine, ping
+from app.db.session import SessionLocal, engine, ensure_schema, ping
 from app.errors import AppError
 from app.models import ALL_MODELS  # noqa: F401 - 导入以注册全部表
 from app.security import same_origin
+from app.services import stats as statsvc
 from app.web import router as web_router
 
 logger = logging.getLogger("zhispace")
@@ -231,6 +233,27 @@ async def _bootstrap_admin() -> None:
     )
 
 
+async def _todo_daily_loop() -> None:
+    """每日本地 00:00 刷新待办：清空普通待办、重置日常待办。
+
+    分片睡眠并反复校准，触发误差控制在 1 分钟内，也能感知系统时间调整；
+    执行失败只记日志，不影响 API 进程。
+    """
+    while True:
+        target = (statsvc.local_now() + timedelta(days=1)).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+        while statsvc.local_now() < target:
+            remain = (target - statsvc.local_now()).total_seconds()
+            await asyncio.sleep(min(30.0, max(1.0, remain)))
+        try:
+            async with SessionLocal() as session:
+                removed, reset = await statsvc.refresh_todos(session)
+            logger.info("每日待办刷新完成：清理 %s 条普通待办，重置 %s 条日常待办", removed, reset)
+        except Exception:  # noqa: BLE001 - 定时任务异常不应终止进程
+            logger.exception("每日待办刷新失败")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """应用生命周期：目录 → 建表 → （可选）种子 → （可选）首启管理员 → 打印摘要。
@@ -246,6 +269,7 @@ async def lifespan(app: FastAPI):
     _ensure_dirs()
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(ensure_schema)
 
     if settings.SEED_DEMO_DATA:
         try:
@@ -267,6 +291,17 @@ async def lifespan(app: FastAPI):
     # 回收站保留期清理：只对真实时钟生效（DEMO_MODE=true 时内部直接返回）
     await _purge_expired_trash()
 
+    # 启动补偿：宕机/重启可能错过 00:00，先补跑一次跨天刷新（幂等）
+    todo_refresh_task: asyncio.Task | None = None
+    if not settings.DEMO_MODE:
+        try:
+            async with SessionLocal() as session:
+                removed, reset = await statsvc.refresh_todos(session)
+            logger.info("启动待办刷新：清理 %s 条普通待办，重置 %s 条日常待办", removed, reset)
+        except Exception:  # noqa: BLE001 - 补偿失败不阻断启动
+            logger.exception("启动待办刷新失败")
+        todo_refresh_task = asyncio.create_task(_todo_daily_loop())
+
     print(
         f"[共享空间] API 就绪 · v{__version__} · 演示时钟 {settings.DEMO_NOW} · 监听端口以启动命令为准",
         flush=True,
@@ -278,6 +313,10 @@ async def lifespan(app: FastAPI):
         flush=True,
     )
     yield
+    if todo_refresh_task is not None:
+        todo_refresh_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await todo_refresh_task
     await engine.dispose()
 
 

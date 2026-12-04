@@ -160,16 +160,54 @@ async def create_todo(
     if not title:
         return json_err("VALIDATION_ERROR", "请填写待办内容", 422)
 
-    todo = await stats.create_todo(db, user.id, title)
+    routine = payload.get("routine", False)
+    if not isinstance(routine, bool):
+        return json_err("VALIDATION_ERROR", "routine 需为布尔值", 422)
+    todo = await stats.create_todo(db, user.id, title, routine=routine)
 
     done_count, total = await stats.todo_progress(db, user.id)
     return json_ok(
         {
             "id": todo.id,
             "title": todo.title,
+            "routine": bool(todo.routine),
             "progress": {"done": done_count, "total": total},
         }
     )
+
+
+@router.delete("/todos/{todo_id}")
+async def delete_todo(
+    todo_id: int,
+    user: User = Depends(api_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """删除一条待办，返回最新进度 `{done,total}`。"""
+    ok = await stats.delete_todo(db, user.id, todo_id)
+    if not ok:
+        return json_err("NOT_FOUND", "待办不存在", 404)
+
+    done_count, total = await stats.todo_progress(db, user.id)
+    return json_ok({"ok": True, "progress": {"done": done_count, "total": total}})
+
+
+@router.post("/todos/{todo_id}/routine")
+async def set_todo_routine(
+    todo_id: int,
+    request: Request,
+    user: User = Depends(api_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """切换「日常」标记：日常任务每天刷新后保留，普通任务次日清空。"""
+    payload = await _payload(request)
+    routine = payload.get("routine")
+    if not isinstance(routine, bool):
+        return json_err("VALIDATION_ERROR", "routine 需为布尔值", 422)
+
+    todo = await stats.set_todo_routine(db, user.id, todo_id, routine)
+    if todo is None:
+        return json_err("NOT_FOUND", "待办不存在", 404)
+    return json_ok({"id": todo.id, "routine": bool(todo.routine)})
 
 
 @router.get("/dashboard")
@@ -215,7 +253,12 @@ async def dashboard(
                 for item in data.recent_files
             ],
             "todos": [
-                {"id": todo.id, "title": todo.title, "done": bool(todo.done)}
+                {
+                    "id": todo.id,
+                    "title": todo.title,
+                    "done": bool(todo.done),
+                    "routine": bool(todo.routine),
+                }
                 for todo in data.todos
             ],
             "todo_done": int(data.todo_done),

@@ -1,6 +1,6 @@
 /** 杂项接口：D1 首页聚合、待办、全局搜索、主题偏好、占位埋点。 */
 
-import { get, post } from './http'
+import { del, get, post } from './http'
 
 /**
  * D1/M1 首页全量聚合。
@@ -18,6 +18,42 @@ export function getDashboard() {
  */
 export function toggleTodo(id, done) {
   return post(`/api/todos/${id}`, { done })
+}
+
+/**
+ * 新增待办。
+ * @param {string} title 待办内容
+ * @returns {Promise<object>} `{id, title, progress:{done,total}}`
+ */
+export function createTodo(title, routine = false) {
+  return post('/api/todos', { title, routine })
+}
+
+/**
+ * 删除待办。
+ * @param {number} id 待办 id
+ * @returns {Promise<object>} `{ok, progress:{done,total}}`
+ */
+export function deleteTodo(id) {
+  return del(`/api/todos/${id}`)
+}
+
+/**
+ * 切换待办「日常」标记。
+ * @param {number} id 待办 id
+ * @param {boolean} routine 是否为日常任务
+ * @returns {Promise<object>} `{id, routine}`
+ */
+export function setTodoRoutine(id, routine) {
+  return post(`/api/todos/${id}/routine`, { routine })
+}
+
+/**
+ * 备忘录里未完成的待办（新增待办时可选的来源）。
+ * @returns {Promise<object>} `{items:[{note_id,note_title,line,title}], total}`
+ */
+export function getNoteTasks() {
+  return get('/api/note-tasks')
 }
 
 /**

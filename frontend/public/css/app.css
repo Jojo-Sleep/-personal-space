@@ -2374,6 +2374,238 @@ html[data-vp="390"] .modal__card,
   text-decoration: line-through;
 }
 
+/* 单条待办：文字占满，右侧悬停出现删除 */
+.todo {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.todo__label {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 「日常」徽标：只展示分类，编辑走右侧操作菜单 */
+.todo__badge {
+  flex: none;
+  margin-top: 1px;
+  padding: 1px 6px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  color: var(--color-text-muted);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+/* 单条待办的「更多操作」菜单 */
+.todo__menu-wrap {
+  position: relative;
+  flex: none;
+  margin-top: 1px;
+}
+
+.todo__more {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--color-text-faint);
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 120ms ease, color 120ms ease, background 120ms ease;
+}
+
+.todo:hover .todo__more,
+.todo__more:focus-visible,
+.todo__more[aria-expanded="true"] {
+  opacity: 1;
+}
+
+.todo__more:hover {
+  color: var(--color-text);
+  background: var(--color-surface-2);
+}
+
+.todo__menu {
+  top: calc(100% + 4px);
+  right: 0;
+  min-width: 132px;
+}
+
+.todo__menu-danger {
+  color: var(--color-danger);
+}
+
+@media (hover: none) {
+  .todo__more {
+    opacity: 1;
+  }
+}
+
+/* 空态下方的补充入口 */
+.todo-empty {
+  padding: var(--space-2) 0;
+}
+
+.todo-empty__link {
+  display: inline-block;
+  margin-top: var(--space-1);
+  font-size: var(--text-sm);
+}
+
+/* 快速添加 */
+.todo-add {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--color-border);
+}
+
+.todo-add__plus {
+  color: var(--color-text-faint);
+  font-size: var(--text-sm);
+}
+
+.todo-add__input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 2px;
+  border: 0;
+  background: transparent;
+  color: var(--color-text);
+  font-size: var(--text-sm);
+}
+
+.todo-add__input:focus {
+  outline: none;
+}
+
+.todo-add__input::placeholder {
+  color: var(--color-text-faint);
+}
+
+.todo-add__btn {
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+  cursor: pointer;
+  transition: color 120ms ease, background 120ms ease;
+}
+
+.todo-add__btn:hover:not(:disabled) {
+  color: var(--color-text);
+  background: var(--color-surface-2);
+}
+
+.todo-add__btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* 新增待办的附加选项：日常开关 + 备忘录来源 */
+.todo-add__meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+}
+
+.todo-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  cursor: pointer;
+  user-select: none;
+}
+
+.todo-check input {
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  accent-color: var(--color-ink);
+}
+
+.todo-pick__toggle {
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-faint);
+  font-size: var(--text-xs);
+  cursor: pointer;
+  transition: color 120ms ease;
+}
+
+.todo-pick__toggle:hover {
+  color: var(--color-ink);
+}
+
+.todo-picker {
+  margin-top: var(--space-2);
+  padding: var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-2);
+}
+
+.todo-picker__tip {
+  padding: var(--space-1) 0;
+  color: var(--color-text-faint);
+  font-size: var(--text-xs);
+}
+
+.todo-picker__list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.todo-picker__item {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  width: 100%;
+  padding: 5px 6px;
+  border: 0;
+  border-radius: var(--radius-code);
+  background: transparent;
+  color: var(--color-text);
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.todo-picker__item:hover {
+  background: var(--color-surface);
+}
+
+.todo-picker__title {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.todo-picker__note {
+  flex: 0 1 auto;
+  max-width: 45%;
+  color: var(--color-text-faint);
+  font-size: var(--text-xs);
+}
+
 .mini-list,
 .activity-list {
   display: flex;

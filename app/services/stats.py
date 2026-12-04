@@ -147,6 +147,16 @@ class RecentItem:
 
 
 @dataclass(slots=True)
+class DashboardTodo:
+    """首页待办（手动新增）。"""
+
+    id: int
+    title: str
+    done: bool
+    routine: bool = False
+
+
+@dataclass(slots=True)
 class Dashboard:
     """D1 首页全量上下文。"""
 
@@ -155,7 +165,7 @@ class Dashboard:
     date_line: str = ""
     stats: list[StatCard] = field(default_factory=list)
     recent_files: list[RecentItem] = field(default_factory=list)
-    todos: list[Todo] = field(default_factory=list)
+    todos: list[DashboardTodo] = field(default_factory=list)
     todo_done: int = 0
     todo_total: int = 0
     recent_notes: list[NoteItem] = field(default_factory=list)
@@ -198,6 +208,20 @@ def demo_badge() -> str:
 def fmt_num(value: int) -> str:
     """千分位。"""
     return f"{int(value or 0):,}"
+
+
+def local_now(moment=None):
+    """当前本地时间（带时区），定时任务与跨天判断共用。"""
+    return to_local(moment or app_time())
+
+
+def local_today(moment=None) -> str:
+    """当前本地日期 `YYYY-MM-DD`（UTC+8）。
+
+    待办表里的 `day` 用这个口径落库；字符串比较即可判断是否跨天，
+    与 `to_local()` 的展示时区严格一致。
+    """
+    return local_now(moment).strftime("%Y-%m-%d")
 
 
 # ---------------------------------------------------------------------------
@@ -250,6 +274,59 @@ async def list_todos(db: AsyncSession, user_id: int, limit: int = 8) -> list[Tod
         .limit(limit)
     )
     return list(result.scalars().all())
+
+
+async def refresh_todos(db: AsyncSession, user_id: int | None = None) -> tuple[int, int]:
+    """每日刷新：清理昨日普通待办，重置日常待办的完成状态。
+
+    - 普通待办 `day < 今天` → 直接删除；
+    - 日常待办 `day < 今天` → 保留并重置为未完成，归属日期推进到今天；
+    - `day` 为空的历史数据（本次升级前的行）先补成今天，给一天宽限，避免一上线就误删。
+
+    返回 `(删除条数, 重置条数)`。函数幂等：同一天重复调用不会误删。
+    """
+    today = local_today()
+    stmt = select(Todo)
+    if user_id is not None:
+        stmt = stmt.where(Todo.user_id == user_id)
+    rows = list((await db.execute(stmt)).scalars().all())
+
+    removed = 0
+    reset = 0
+    touched = False
+    for row in rows:
+        if not row.day:
+            row.day = today
+            touched = True
+            continue
+        if row.day >= today:
+            continue
+        if row.routine:
+            row.day = today
+            row.done = False
+            row.completed_at = None
+            reset += 1
+        else:
+            await db.delete(row)
+            removed += 1
+        touched = True
+
+    if touched:
+        await db.commit()
+    return removed, reset
+
+
+async def set_todo_routine(
+    db: AsyncSession, user_id: int, todo_id: int, routine: bool
+) -> Todo | None:
+    """切换「日常」标记：立即生效，并把归属日期锚定到今天。"""
+    row = await db.get(Todo, todo_id)
+    if row is None or row.user_id != user_id:
+        return None
+    row.routine = bool(routine)
+    row.day = local_today()
+    await db.commit()
+    return row
 
 
 async def todo_progress(db: AsyncSession, user_id: int) -> tuple[int, int]:
@@ -368,7 +445,18 @@ async def overview(db: AsyncSession, user: User) -> Dashboard:
             )
         )
 
-    todos, done, total = await todos_with_progress(db, user.id)
+    # 懒刷新兜底：即使 00:00 的定时任务错过（进程重启/宕机），打开首页也会立即跨天
+    await refresh_todos(db, user.id)
+    manual_todos, done, total = await todos_with_progress(db, user.id)
+    todos = [
+        DashboardTodo(
+            id=row.id,
+            title=row.title,
+            done=bool(row.done),
+            routine=bool(row.routine),
+        )
+        for row in manual_todos
+    ]
 
     notes = await notesvc.recent_notes(db, user.id, limit=3)
     tags_map = await notesvc.tags_for_notes(db, [item.id for item in notes])
@@ -418,7 +506,7 @@ async def overview(db: AsyncSession, user: User) -> Dashboard:
     return Dashboard(
         greeting=greeting_for(),
         display_name=user.display_name,
-        date_line=date_line(done),
+        date_line=date_line(total),
         stats=stats,
         recent_files=recent_items,
         todos=todos,
@@ -666,13 +754,19 @@ __all__ += [
     "URGENT_MINUTES",
     "create_todo",
     "toggle_todo",
+    "delete_todo",
+    "refresh_todos",
+    "set_todo_routine",
 ]
 
 
-async def create_todo(db: AsyncSession, user_id: int, title: str) -> Todo:
+async def create_todo(
+    db: AsyncSession, user_id: int, title: str, routine: bool = False
+) -> Todo:
     """新增一条待办（顺位取当前最大值 +1）。
 
     API 层只做参数校验与调用，ORM 操作收在服务层（架构 §1.3 分层约定）。
+    `routine=True` 表示日常任务，跨天刷新时保留。
     """
     from app.db.base import app_time as _now
 
@@ -680,13 +774,16 @@ async def create_todo(db: AsyncSession, user_id: int, title: str) -> Todo:
         select(func.coalesce(func.max(Todo.sort_order), 0)).where(Todo.user_id == user_id)
     )
     order = int(result.scalar_one() or 0) + 1
+    now = _now()
     row = Todo(
         user_id=user_id,
         title=title[:200],
         done=False,
         sort_order=order,
-        due_date=_now(),
-        created_at=_now(),
+        due_date=now,
+        created_at=now,
+        routine=bool(routine),
+        day=local_today(now),
     )
     db.add(row)
     await db.commit()
@@ -704,3 +801,13 @@ async def toggle_todo(db: AsyncSession, user_id: int, todo_id: int, done: bool |
     row.completed_at = _now() if row.done else None
     await db.commit()
     return row
+
+
+async def delete_todo(db: AsyncSession, user_id: int, todo_id: int) -> bool:
+    """删除一条待办；不存在或不属于该用户时返回 False（调用方转 404）。"""
+    row = await db.get(Todo, todo_id)
+    if row is None or row.user_id != user_id:
+        return False
+    await db.delete(row)
+    await db.commit()
+    return True

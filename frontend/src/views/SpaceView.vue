@@ -5,7 +5,7 @@
  * 一个视图同时服务桌面与移动（差异全在 `app.css` 的 `@media` 与 `html[data-vp="390"]`）。
  * 所有数字来自 `GET /api/dashboard`，组件里**不硬编码** 328 / 1,286 之类。
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
 import Avatar from '@/components/Avatar.vue'
@@ -43,17 +43,82 @@ const data = ref({
   file_total: 0,
 })
 
-const progressText = computed(() => `${data.value.todo_done}/${data.value.todo_total}`)
+const progressText = computed(() =>
+  data.value.todo_total ? `${data.value.todo_done}/${data.value.todo_total}` : '0 条',
+)
+
+/** 新增待办：标题、日常开关、备忘录来源面板与操作菜单。 */
+const newTodoTitle = ref('')
+const newTodoRoutine = ref(false)
+const addingTodo = ref(false)
+const todoInput = ref(null)
+const pickerOpen = ref(false)
+const loadingMemoTasks = ref(false)
+const memoTasks = ref([])
+const openMenuId = ref(null)
+
+/** 展开/收起「从备忘录选择」，首次展开时加载未完成待办。 */
+async function togglePicker() {
+  pickerOpen.value = !pickerOpen.value
+  if (!pickerOpen.value || memoTasks.value.length || loadingMemoTasks.value) return
+  loadingMemoTasks.value = true
+  try {
+    const result = await miscApi.getNoteTasks()
+    memoTasks.value = result.items || []
+  } catch (error) {
+    toast.error(error)
+  } finally {
+    loadingMemoTasks.value = false
+  }
+}
+
+/**
+ * 选中一条备忘录待办：回填标题，等用户确认后加入今日待办。
+ * @param {{title: string}} task 备忘录待办
+ */
+function pickMemoTask(task) {
+  newTodoTitle.value = task.title
+  pickerOpen.value = false
+  todoInput.value?.focus()
+}
+
+/** 展开/收起某条待办的操作菜单。 */
+function toggleTodoMenu(todo) {
+  openMenuId.value = openMenuId.value === todo.id ? null : todo.id
+}
+
+/** 关闭操作菜单（点击页面空白处）。 */
+function closeTodoMenu() {
+  openMenuId.value = null
+}
+
+/** 每天 00:00 自动刷新待办列表的定时器。 */
+let midnightTimer = null
+
+/**
+ * 安排下一次本地 00:00 的刷新。
+ * 偏移 500ms 触发，给后端跨天结算留出余量。
+ */
+function scheduleMidnightRefresh() {
+  if (midnightTimer) clearTimeout(midnightTimer)
+  const now = new Date()
+  const next = new Date(now)
+  next.setHours(24, 0, 0, 500)
+  midnightTimer = setTimeout(() => {
+    load(true)
+    scheduleMidnightRefresh()
+  }, next.getTime() - now.getTime())
+}
 
 /** 拉取首页聚合数据。 */
-async function load() {
-  loading.value = true
+async function load(silent = false) {
+  if (!silent) loading.value = true
   try {
     data.value = await miscApi.getDashboard()
   } catch (error) {
     toast.error(error)
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
   }
 }
 
@@ -64,12 +129,73 @@ async function load() {
 async function toggleTodo(todo) {
   const next = !todo.done
   todo.done = next
+  data.value.todo_done += next ? 1 : -1
   try {
-    const result = await miscApi.toggleTodo(todo.id, next)
-    data.value.todo_done = result.progress.done
-    data.value.todo_total = result.progress.total
+    await miscApi.toggleTodo(todo.id, next)
   } catch (error) {
     todo.done = !next
+    data.value.todo_done += next ? -1 : 1
+    toast.error(error)
+  }
+}
+
+/** 快速添加一条今日待办（回车或点「添加」）。 */
+async function addTodo() {
+  const title = newTodoTitle.value.trim()
+  if (!title || addingTodo.value) return
+  addingTodo.value = true
+  try {
+    const result = await miscApi.createTodo(title, newTodoRoutine.value)
+    data.value.todos.push({
+      id: result.id,
+      title: result.title,
+      done: false,
+      routine: Boolean(result.routine),
+    })
+    data.value.todo_total += 1
+    newTodoTitle.value = ''
+    newTodoRoutine.value = false
+    pickerOpen.value = false
+    toast.success('已添加到今日待办')
+  } catch (error) {
+    toast.error(error)
+  } finally {
+    addingTodo.value = false
+    todoInput.value?.focus()
+  }
+}
+
+/**
+ * 切换「日常」标记：日常任务每天 00:00 刷新后保留，普通任务次日移除。
+ * @param {object} todo 待办项
+ */
+async function toggleRoutine(todo) {
+  const next = !todo.routine
+  todo.routine = next
+  openMenuId.value = null
+  try {
+    await miscApi.setTodoRoutine(todo.id, next)
+    toast.success(next ? '已设为日常待办，每天自动保留' : '已取消日常，明天会自动清除')
+  } catch (error) {
+    todo.routine = !next
+    toast.error(error)
+  }
+}
+
+/**
+ * 删除待办。
+ * @param {object} todo 待办项
+ */
+async function removeTodo(todo) {
+  openMenuId.value = null
+  try {
+    await miscApi.deleteTodo(todo.id)
+    const index = data.value.todos.findIndex((item) => item.id === todo.id)
+    if (index >= 0) data.value.todos.splice(index, 1)
+    data.value.todo_total = Math.max(0, data.value.todo_total - 1)
+    if (todo.done) data.value.todo_done = Math.max(0, data.value.todo_done - 1)
+    toast.success('已删除待办')
+  } catch (error) {
     toast.error(error)
   }
 }
@@ -111,6 +237,13 @@ onMounted(() => {
     { name: '概览', href: '/space' },
   ])
   load()
+  scheduleMidnightRefresh()
+  document.addEventListener('click', closeTodoMenu)
+})
+
+onUnmounted(() => {
+  if (midnightTimer) clearTimeout(midnightTimer)
+  document.removeEventListener('click', closeTodoMenu)
 })
 </script>
 
@@ -229,9 +362,107 @@ onMounted(() => {
                     />
                     <span class="todo__text">{{ todo.title }}</span>
                   </label>
+                  <span v-if="todo.routine" class="todo__badge" title="日常待办：每天自动保留">
+                    日常
+                  </span>
+                  <div class="todo__menu-wrap">
+                    <button
+                      type="button"
+                      class="todo__more"
+                      aria-label="待办操作"
+                      aria-haspopup="menu"
+                      :aria-expanded="openMenuId === todo.id ? 'true' : 'false'"
+                      @click.stop="toggleTodoMenu(todo)"
+                    >
+                      <Icon name="more" :size="14" />
+                    </button>
+                    <div
+                      v-if="openMenuId === todo.id"
+                      class="popover todo__menu"
+                      role="menu"
+                      @click.stop
+                    >
+                      <button
+                        type="button"
+                        class="popover__item"
+                        role="menuitem"
+                        @click="toggleRoutine(todo)"
+                      >
+                        {{ todo.routine ? '取消日常' : '设为日常待办' }}
+                      </button>
+                      <button
+                        type="button"
+                        class="popover__item todo__menu-danger"
+                        role="menuitem"
+                        @click="removeTodo(todo)"
+                      >
+                        删除待办
+                      </button>
+                    </div>
+                  </div>
                 </li>
               </ul>
-              <EmptyState v-else title="今天没有待办" hint="添加一条，从最小的一件事开始" icon="check" />
+
+              <div v-else class="todo-empty">
+                <EmptyState
+                  title="今天没有待办"
+                  hint="写下最重要的一件小事，回车即可添加"
+                  icon="check"
+                />
+                <router-link class="card__link todo-empty__link" to="/notes">
+                  去备忘录整理待办 ›
+                </router-link>
+              </div>
+
+              <form class="todo-add" @submit.prevent="addTodo">
+                <span class="todo-add__plus" aria-hidden="true">＋</span>
+                <input
+                  ref="todoInput"
+                  v-model="newTodoTitle"
+                  class="todo-add__input"
+                  type="text"
+                  maxlength="200"
+                  placeholder="添加今天的待办…"
+                  :disabled="addingTodo"
+                />
+                <button
+                  class="todo-add__btn"
+                  type="submit"
+                  :disabled="addingTodo || !newTodoTitle.trim()"
+                >
+                  {{ addingTodo ? '添加中…' : '添加' }}
+                </button>
+              </form>
+
+              <div class="todo-add__meta">
+                <label class="todo-check">
+                  <input v-model="newTodoRoutine" type="checkbox" />
+                  <span>设为日常待办</span>
+                </label>
+                <button
+                  type="button"
+                  class="todo-pick__toggle"
+                  :aria-expanded="pickerOpen ? 'true' : 'false'"
+                  @click.stop="togglePicker"
+                >
+                  {{ pickerOpen ? '收起备忘录' : '从备忘录选择' }}
+                </button>
+              </div>
+
+              <div v-if="pickerOpen" class="todo-picker" @click.stop>
+                <p v-if="loadingMemoTasks" class="todo-picker__tip">加载中…</p>
+                <p v-else-if="!memoTasks.length" class="todo-picker__tip">
+                  备忘录里没有未完成的待办
+                </p>
+                <ul v-else class="todo-picker__list">
+                  <li v-for="task in memoTasks" :key="`${task.note_id}-${task.line}`">
+                    <button type="button" class="todo-picker__item" @click="pickMemoTask(task)">
+                      <span class="todo-picker__title truncate">{{ task.title }}</span>
+                      <span class="todo-picker__note truncate">{{ task.note_title }}</span>
+                    </button>
+                  </li>
+                </ul>
+              </div>
             </div>
           </section>
 
