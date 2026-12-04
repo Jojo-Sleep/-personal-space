@@ -3,8 +3,9 @@
  * 新建笔记弹窗（R2-③）。
  *
  * 与旧的"点一下直接 POST 一篇无标题笔记"相比，这里多了三件事：
- * 1. **正文**：`content_md` 一次性带上，不必新建后再写一次；
- * 2. **标签多选**：`tags` 取父层 `GET /api/tags` 的 `items`（含 `count = 0` 的新标签）；
+ * 1. **先建后编**：弹窗只收标题，创建后跳到详情页写正文；
+ * 2. **标签选择树**：`tags` 取父层 `GET /api/tags` 的 `items`（含 `count = 0` 的新标签），
+ *    根节点「全部标签」支持全选 / 半选；
  * 3. **现场新建标签**：输入框回车 → `POST /api/tags`（幂等）。`created:false` 时
  *    提示「已有同名标签，已为你选中」，两种情况都把名字塞进已选集合。
  *
@@ -17,7 +18,6 @@
  */
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 
-import Chip from '@/components/Chip.vue'
 import Icon from '@/components/Icon.vue'
 import Modal from '@/components/Modal.vue'
 import * as notesApi from '@/api/notes'
@@ -42,23 +42,59 @@ const emit = defineEmits(['close', 'created', 'tags-changed'])
 const toast = useToastStore()
 
 const title = ref('')
-const content = ref('')
 /** 已选标签名（存名字而不是 id：`POST /api/notes` 收的就是名字数组）。 */
 const selected = ref([])
 /** 现场新建标签的输入框。 */
 const draftTag = ref('')
+/** 是否展开“新建标签”输入。 */
+const draftOpen = ref(false)
 const saving = ref(false)
 /** 弹窗内红字（本地校验 / 后端 422 原文）。 */
 const error = ref('')
 
 const titleInput = ref(null)
+const draftInput = ref(null)
 
-/** 还没被选中的候选标签（已选的从候选里消失，避免重复点）。 */
-const availableTags = computed(() =>
-  props.tags.filter(
-    (tag) => !selected.value.some((name) => String(name).toLowerCase() === String(tag.name).toLowerCase()),
-  ),
-)
+/** 可选的标签（排除已选，避免重复选择）。 */
+const availableTags = computed(() => {
+  const chosen = new Set(selected.value.map((name) => String(name).toLowerCase()))
+  return props.tags.filter((tag) => !chosen.has(String(tag.name).toLowerCase()))
+})
+
+/** 选中一个标签名（大小写不敏感去重）。 */
+function select(name) {
+  const key = String(name).toLowerCase()
+  if (selected.value.some((item) => String(item).toLowerCase() === key)) return
+  selected.value = [...selected.value, name]
+}
+
+/** 从下拉框选择标签：选完把 select 复位到占位项。 */
+function pickTag(event) {
+  const name = event.target.value
+  if (!name) return
+  select(name)
+  event.target.value = ''
+}
+
+/** 移除已选标签。 */
+function removeTag(name) {
+  const key = String(name).toLowerCase()
+  selected.value = selected.value.filter((item) => String(item).toLowerCase() !== key)
+}
+
+/** 展开“新建标签”输入并聚焦。 */
+async function startDraftTag() {
+  draftOpen.value = true
+  await nextTick()
+  if (draftInput.value) draftInput.value.focus()
+}
+
+/** 收起“新建标签”输入。 */
+function cancelDraftTag() {
+  draftOpen.value = false
+  draftTag.value = ''
+  error.value = ''
+}
 
 /** 打开时重置表单并聚焦标题。 */
 watch(
@@ -66,9 +102,9 @@ watch(
   (open) => {
     if (!open) return
     title.value = ''
-    content.value = ''
     selected.value = []
     draftTag.value = ''
+    draftOpen.value = false
     saving.value = false
     error.value = ''
     nextTick(() => {
@@ -95,25 +131,6 @@ function normalizeTagName(raw) {
 }
 
 /**
- * 选中一个标签名（大小写不敏感去重）。
- * @param {string} name 标签名
- */
-function select(name) {
-  const key = String(name).toLowerCase()
-  if (selected.value.some((item) => String(item).toLowerCase() === key)) return
-  selected.value = [...selected.value, name]
-}
-
-/**
- * 取消选中。
- * @param {string} name 标签名
- */
-function deselect(name) {
-  const key = String(name).toLowerCase()
-  selected.value = selected.value.filter((item) => String(item).toLowerCase() !== key)
-}
-
-/**
  * 现场新建标签：`POST /api/tags`（幂等）→ 无论 `created` 真假都选中。
  */
 async function addDraftTag() {
@@ -133,6 +150,7 @@ async function addDraftTag() {
   try {
     const data = await notesApi.createTag(name)
     draftTag.value = ''
+    draftOpen.value = false
     select(data.tag.name)
     if (!data.created) {
       toast.push({ message: '已有同名标签，已为你选中', tone: 'warn' })
@@ -159,7 +177,7 @@ async function submit() {
   error.value = ''
   saving.value = true
   try {
-    const payload = { title: clean, content_md: content.value }
+    const payload = { title: clean }
     // 一个标签都没选就**不发** `tags`：让后端走"无标签"分支（该篇落在「其他」）
     if (selected.value.length) payload.tags = [...selected.value]
     const created = await notesApi.createNote(payload)
@@ -175,7 +193,7 @@ async function submit() {
 }
 
 /**
- * 弹窗内键盘：`⌘/Ctrl + Enter` 提交（正文多行输入下 Enter 是换行，不能抢）。
+ * 弹窗内键盘：`⌘/Ctrl + Enter` 提交；标签输入框的 Enter 由自身拦截用于新建标签。
  * @param {KeyboardEvent} event 键盘事件
  */
 function onKeydown(event) {
@@ -192,6 +210,11 @@ function onKeydown(event) {
 function onEscape(event) {
   if (event.key !== 'Escape') return
   event.preventDefault()
+  // 新建标签输入展开时，先收输入，不关整个弹窗
+  if (draftOpen.value) {
+    cancelDraftTag()
+    return
+  }
   close()
 }
 
@@ -232,20 +255,9 @@ onBeforeUnmount(() => {
         </span>
       </label>
 
-      <label class="field">
-        <span class="field__label">正文</span>
-        <span class="field__row field__row--area">
-          <textarea
-            v-model="content"
-            class="field__input"
-            rows="6"
-            placeholder="支持 Markdown：`# 标题`、`- [ ] 待办`、```代码块```"
-          />
-        </span>
-      </label>
-
       <div class="field note-compose__tags">
         <span class="field__label">标签</span>
+
         <div v-if="selected.length" class="note-compose__picked">
           <span v-for="name in selected" :key="name" class="chip chip--active note-compose__picked-chip">
             {{ name }}
@@ -253,37 +265,50 @@ onBeforeUnmount(() => {
               type="button"
               class="note-compose__remove"
               :aria-label="`取消「${name}」`"
-              @click="deselect(name)"
+              @click="removeTag(name)"
             >
               <Icon name="x" :size="12" />
             </button>
           </span>
         </div>
-        <div v-if="availableTags.length" class="note-compose__pickable">
-          <button
-            v-for="tag in availableTags"
-            :key="tag.id"
-            type="button"
-            class="chip"
-            @click="select(tag.name)"
-          >
-            {{ tag.name }}<span class="chip__count">{{ tag.count }}</span>
-          </button>
-        </div>
-        <span class="field__row">
+
+        <select class="select" :disabled="saving" aria-label="添加标签" @change="pickTag">
+          <option value="" hidden>选择标签</option>
+          <option v-for="tag in availableTags" :key="tag.id" :value="tag.name">{{ tag.name }}</option>
+        </select>
+
+        <div v-if="draftOpen" class="tag-inline-create">
           <input
+            ref="draftInput"
             v-model="draftTag"
-            class="field__input"
+            class="tag-inline-create__input"
             type="text"
             maxlength="33"
-            placeholder="没有合适的？输入新标签名后回车"
+            placeholder="输入新标签名，回车创建"
             aria-label="新建标签"
             :disabled="saving"
             @keydown.enter.prevent="addDraftTag"
+            @keydown.esc.stop.prevent="cancelDraftTag"
           />
-        </span>
+          <button type="button" class="tag-inline-create__ok" aria-label="创建标签" @click="addDraftTag">
+            <Icon name="check" :size="14" />
+          </button>
+          <button
+            type="button"
+            class="tag-inline-create__cancel"
+            aria-label="取消新建标签"
+            @click="cancelDraftTag"
+          >
+            <Icon name="x" :size="14" />
+          </button>
+        </div>
+        <button v-else type="button" class="tag-inline-create__trigger" @click="startDraftTag">
+          <Icon name="plus" :size="12" />
+          新建标签
+        </button>
+
         <span class="field__hint">
-          一个标签都没选也可以创建，这条笔记会落到「其他」；「其他」不是真标签，不用手填。
+          从下拉框选择已有标签，或新建标签；一个都不选也可以创建，笔记会落到「其他」。
         </span>
       </div>
 
@@ -310,7 +335,6 @@ onBeforeUnmount(() => {
   gap: 6px;
 }
 
-/* 已选标签：沿用 `.chip--active` 的配色，只在内部多一个删除按钮 */
 .note-compose__picked-chip {
   display: inline-flex;
   align-items: center;
@@ -336,10 +360,75 @@ onBeforeUnmount(() => {
   opacity: 1;
 }
 
-.note-compose__pickable {
+.tag-inline-create {
   display: flex;
-  flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
+}
+
+.tag-inline-create__input {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0 2px;
+  border: 0;
+  border-bottom: 1px dashed var(--color-border-strong);
+  background: transparent;
+  outline: none;
+  color: var(--color-text);
+  font: inherit;
+  font-size: var(--text-sm);
+}
+
+.tag-inline-create__input:focus {
+  border-bottom-color: var(--color-text);
+}
+
+.tag-inline-create__input::placeholder {
+  color: var(--color-text-faint);
+}
+
+.tag-inline-create__ok,
+.tag-inline-create__cancel {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+
+.tag-inline-create__ok:hover {
+  background: var(--color-ink);
+  color: var(--color-surface);
+}
+
+.tag-inline-create__cancel:hover {
+  background: var(--color-surface-2);
+  color: var(--color-text);
+}
+
+.tag-inline-create__trigger {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-muted);
+  font: inherit;
+  font-size: var(--text-xs, 11px);
+  cursor: pointer;
+}
+
+.tag-inline-create__trigger:hover {
+  color: var(--color-text);
 }
 
 .note-compose__hint {
