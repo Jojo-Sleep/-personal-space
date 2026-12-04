@@ -65,6 +65,12 @@ def ensure_schema(sync_conn: Any) -> None:
         sync_conn.exec_driver_sql(
             "ALTER TABLE todo ADD COLUMN day VARCHAR(10) NOT NULL DEFAULT ''"
         )
+    if "source_note_id" not in columns:
+        sync_conn.exec_driver_sql("ALTER TABLE todo ADD COLUMN source_note_id INTEGER")
+    if "source_line" not in columns:
+        sync_conn.exec_driver_sql("ALTER TABLE todo ADD COLUMN source_line INTEGER")
+    if "source_text" not in columns:
+        sync_conn.exec_driver_sql("ALTER TABLE todo ADD COLUMN source_text VARCHAR(200)")
 
 
 async def ping() -> bool:

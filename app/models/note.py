@@ -92,6 +92,13 @@ class Todo(Base, CreatedMixin):
     routine: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     # 待办归属的本地日期（YYYY-MM-DD，UTC+8），用于判断是否跨天
     day: Mapped[str] = mapped_column(String(10), nullable=False, default="")
+    # 来源备忘录待办：非空表示这条今日待办是从笔记正文里选出来的，状态需双向同步
+    source_note_id: Mapped[int | None] = mapped_column(
+        ForeignKey("note.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    # 来源待办在笔记正文里的行号（0 起）与文本快照：行号作提示，文本用于定位
+    source_line: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    source_text: Mapped[str | None] = mapped_column(String(200), nullable=True)
 
 
 __all__ = ["Note", "Tag", "NoteTag", "Todo", "DEFAULT_NOTE_TITLE"]

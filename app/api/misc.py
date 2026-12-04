@@ -163,7 +163,28 @@ async def create_todo(
     routine = payload.get("routine", False)
     if not isinstance(routine, bool):
         return json_err("VALIDATION_ERROR", "routine 需为布尔值", 422)
-    todo = await stats.create_todo(db, user.id, title, routine=routine)
+
+    # 可选来源：从备忘录选出待办时带上 note_id + line，服务层校验后建立同步关系
+    note_id = payload.get("note_id")
+    line = payload.get("line")
+    if note_id is not None:
+        try:
+            note_id = int(note_id)
+            line = int(line) if line is not None else None
+        except (TypeError, ValueError):
+            return json_err("VALIDATION_ERROR", "来源待办参数不合法", 422)
+    else:
+        note_id = None
+        line = None
+
+    todo = await stats.create_todo(
+        db,
+        user.id,
+        title,
+        routine=routine,
+        source_note_id=note_id,
+        source_line=line,
+    )
 
     done_count, total = await stats.todo_progress(db, user.id)
     return json_ok(

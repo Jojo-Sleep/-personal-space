@@ -15,7 +15,7 @@ from markdown_it import MarkdownIt
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.note import Note, NoteTag, Tag
+from app.models.note import Note, NoteTag, Tag, Todo
 
 # 只开 commonmark + 表格 + 删除线；不允许裸 HTML（内容来自用户输入）
 _md = (
@@ -25,6 +25,7 @@ _md = (
 )
 
 _TASK_LINE = re.compile(r"^- \[([ xX])\]\s+(.*)$")
+_TASK_MARK = re.compile(r"^- \[[ xX]\]")
 _MD_MARKS = re.compile(r"```.*?```", re.S)
 
 
@@ -86,6 +87,129 @@ def render_markdown(md_text: str) -> str:
 
     flush()
     return "".join(chunks)
+
+
+# ---------------------------------------------------------------------------
+# 待办 ↔ 今日任务 状态同步
+# ---------------------------------------------------------------------------
+
+
+def locate_task(
+    content: str, *, line: int | None = None, text: str = ""
+) -> tuple[int, str] | None:
+    """在笔记正文里定位一条待办，返回 `(行号, 待办文本)`，找不到返回 `None`。
+
+    `line` 只是提示（笔记被编辑过行号会漂移）：先校验该行是否正好是目标待办，
+    不匹配再按文本从上到下找第一条同名待办。
+    """
+    target = (text or "").strip()
+    if not target:
+        return None
+    lines = (content or "").splitlines()
+    if line is not None and 0 <= line < len(lines):
+        match = _TASK_LINE.match(lines[line].strip())
+        if match is not None and match.group(2).strip() == target:
+            return line, target
+    for index, raw in enumerate(lines):
+        match = _TASK_LINE.match(raw.strip())
+        if match is not None and match.group(2).strip() == target:
+            return index, target
+    return None
+
+
+def task_done_at(content: str, line: int) -> bool:
+    """读某一行待办的勾选状态。"""
+    lines = (content or "").splitlines()
+    if not 0 <= line < len(lines):
+        return False
+    match = _TASK_LINE.match(lines[line].strip())
+    return match is not None and match.group(1).lower() == "x"
+
+
+def _replace_line(content: str, index: int, text: str) -> str:
+    """替换正文某一行，保留原有的结尾换行习惯。"""
+    lines = content.splitlines()
+    lines[index] = text
+    return "\n".join(lines) + ("\n" if content.endswith("\n") else "")
+
+
+async def set_task_done(
+    db: AsyncSession,
+    user_id: int,
+    note_id: int,
+    *,
+    line: int | None = None,
+    text: str = "",
+    done: bool,
+    commit: bool = True,
+) -> bool:
+    """把笔记正文里某条待办的 `- [ ]` / `- [x]` 改成目标状态。
+
+    首页勾选（或取消）来源待办时回写笔记；定位不到（待办被删/改写）返回 `False`。
+    """
+    note = await get_note(db, user_id, note_id)
+    if note is None:
+        return False
+    located = locate_task(note.content_md or "", line=line, text=text)
+    if located is None:
+        return False
+    index, _ = located
+    raw = (note.content_md or "").splitlines()[index]
+    stripped = raw.strip()
+    indent = raw[: len(raw) - len(raw.lstrip())]
+    marked = _TASK_MARK.sub("- [x]" if done else "- [ ]", stripped, count=1)
+    content = _replace_line(note.content_md or "", index, indent + marked)
+    note.content_md = content
+    note.excerpt = make_excerpt(content)
+    note.word_count = word_count(content)
+    await db.flush()
+    if commit:
+        await db.commit()
+    return True
+
+
+async def sync_todos_from_note(
+    db: AsyncSession,
+    user_id: int,
+    note_id: int,
+    old_content: str,
+    new_content: str,
+    *,
+    commit: bool = True,
+) -> int:
+    """笔记保存后：把正文里**状态发生变化**的待办同步回来源今日待办。
+
+    只处理「这次保存里勾选状态真的变了」的待办：单纯编辑正文不会覆盖
+    用户在首页手动勾选过的状态。返回同步条数。
+    """
+    from app.db.base import app_time
+
+    result = await db.execute(
+        select(Todo).where(Todo.user_id == user_id, Todo.source_note_id == note_id)
+    )
+    changed = 0
+    for todo in result.scalars().all():
+        target = todo.source_text or todo.title
+        located = locate_task(new_content, line=todo.source_line, text=target)
+        if located is None:
+            continue
+        index, found_text = located
+        now_done = task_done_at(new_content, index)
+        old_located = locate_task(old_content, line=todo.source_line, text=target)
+        if old_located is not None:
+            was_done = task_done_at(old_content, old_located[0])
+            if was_done == now_done:
+                continue
+        if now_done == bool(todo.done):
+            continue
+        todo.done = now_done
+        todo.completed_at = app_time() if now_done else None
+        todo.source_line = index
+        todo.source_text = found_text
+        changed += 1
+    if changed and commit:
+        await db.commit()
+    return changed
 
 
 async def get_note(db: AsyncSession, user_id: int, note_id: int) -> Note | None:
@@ -301,6 +425,10 @@ __all__ = [
     "search_notes",
     "tag_hits",
     "snippet",
+    "locate_task",
+    "task_done_at",
+    "set_task_done",
+    "sync_todos_from_note",
     "create_note",
     "save_note",
     "soft_delete",
@@ -404,9 +532,14 @@ async def save_note(
         # 种子里主角笔记的 328 字是 PRD 锚点（正文按通用规则只算得出 305），
         # 自动保存原样回写时不能把它改小，否则元信息行会从「328 字」跳到「305 字」。
         if content_md != note.content_md:
+            old_content = note.content_md
             note.content_md = content_md
             note.excerpt = make_excerpt(content_md)
             note.word_count = word_count(content_md)
+            # 备忘录里勾选/取消待办 → 同步回来源今日任务
+            await sync_todos_from_note(
+                db, user_id, note.id, old_content, content_md, commit=False
+            )
     if tags is not None:
         await set_note_tags(db, user_id, note.id, tags, commit=False)
     note.updated_at = app_time()

@@ -55,6 +55,8 @@ const todoInput = ref(null)
 const pickerOpen = ref(false)
 const loadingMemoTasks = ref(false)
 const memoTasks = ref([])
+/** 当前选中的备忘录待办（标题未改动时随新增一起提交，建立双向同步关系）。 */
+const pickedTask = ref(null)
 const openMenuId = ref(null)
 
 /** 展开/收起「从备忘录选择」，首次展开时加载未完成待办。 */
@@ -74,9 +76,10 @@ async function togglePicker() {
 
 /**
  * 选中一条备忘录待办：回填标题，等用户确认后加入今日待办。
- * @param {{title: string}} task 备忘录待办
+ * @param {{note_id: number, line: number, title: string}} task 备忘录待办
  */
 function pickMemoTask(task) {
+  pickedTask.value = { note_id: task.note_id, line: task.line, title: task.title }
   newTodoTitle.value = task.title
   pickerOpen.value = false
   todoInput.value?.focus()
@@ -144,8 +147,11 @@ async function addTodo() {
   const title = newTodoTitle.value.trim()
   if (!title || addingTodo.value) return
   addingTodo.value = true
+  // 标题没改过才保留来源关系：改了标题就当成一条全新的手动待办
+  const source =
+    pickedTask.value && pickedTask.value.title === title ? pickedTask.value : null
   try {
-    const result = await miscApi.createTodo(title, newTodoRoutine.value)
+    const result = await miscApi.createTodo(title, newTodoRoutine.value, source)
     data.value.todos.push({
       id: result.id,
       title: result.title,
@@ -155,8 +161,9 @@ async function addTodo() {
     data.value.todo_total += 1
     newTodoTitle.value = ''
     newTodoRoutine.value = false
+    pickedTask.value = null
     pickerOpen.value = false
-    toast.success('已添加到今日待办')
+    toast.success(source ? '已添加到今日待办，将与备忘录同步' : '已添加到今日待办')
   } catch (error) {
     toast.error(error)
   } finally {

@@ -303,6 +303,17 @@ async def refresh_todos(db: AsyncSession, user_id: int | None = None) -> tuple[i
             continue
         if row.routine:
             row.day = today
+            # 来源默认待办跨天重置时，笔记里的待办也要一起恢复未勾选，否则两边状态不一致
+            if row.done and row.source_note_id is not None:
+                await notesvc.set_task_done(
+                    db,
+                    row.user_id,
+                    row.source_note_id,
+                    line=row.source_line,
+                    text=row.source_text or row.title,
+                    done=False,
+                    commit=False,
+                )
             row.done = False
             row.completed_at = None
             reset += 1
@@ -761,14 +772,35 @@ __all__ += [
 
 
 async def create_todo(
-    db: AsyncSession, user_id: int, title: str, routine: bool = False
+    db: AsyncSession,
+    user_id: int,
+    title: str,
+    routine: bool = False,
+    *,
+    source_note_id: int | None = None,
+    source_line: int | None = None,
 ) -> Todo:
     """新增一条待办（顺位取当前最大值 +1）。
 
     API 层只做参数校验与调用，ORM 操作收在服务层（架构 §1.3 分层约定）。
     `routine=True` 表示日常任务，跨天刷新时保留。
+    `source_note_id`/`source_line` 表示这条待办是从笔记正文里选出来的：
+    来源有效时记下笔记 id、行号与文本快照，之后与笔记待办双向同步状态。
     """
     from app.db.base import app_time as _now
+
+    note_id: int | None = None
+    line: int | None = None
+    source_text: str | None = None
+    if source_note_id is not None:
+        note = await notesvc.get_note(db, user_id, source_note_id)
+        if note is not None:
+            located = notesvc.locate_task(
+                note.content_md or "", line=source_line, text=title
+            )
+            if located is not None:
+                note_id = note.id
+                line, source_text = located
 
     result = await db.execute(
         select(func.coalesce(func.max(Todo.sort_order), 0)).where(Todo.user_id == user_id)
@@ -784,6 +816,9 @@ async def create_todo(
         created_at=now,
         routine=bool(routine),
         day=local_today(now),
+        source_note_id=note_id,
+        source_line=line,
+        source_text=source_text,
     )
     db.add(row)
     await db.commit()
@@ -791,7 +826,10 @@ async def create_todo(
 
 
 async def toggle_todo(db: AsyncSession, user_id: int, todo_id: int, done: bool | None) -> Todo | None:
-    """勾选 / 取消待办；不存在或不属于该用户时返回 None（调用方转 404）。"""
+    """勾选 / 取消待办；不存在或不属于该用户时返回 None（调用方转 404）。
+
+    来源待办（从备忘录选出）会先把笔记正文里的 `- [ ]` / `- [x]` 改成一致状态。
+    """
     from app.db.base import app_time as _now
 
     row = await db.get(Todo, todo_id)
@@ -799,6 +837,16 @@ async def toggle_todo(db: AsyncSession, user_id: int, todo_id: int, done: bool |
         return None
     row.done = bool(row.done if done is None else done)
     row.completed_at = _now() if row.done else None
+    if row.source_note_id is not None:
+        await notesvc.set_task_done(
+            db,
+            user_id,
+            row.source_note_id,
+            line=row.source_line,
+            text=row.source_text or row.title,
+            done=bool(row.done),
+            commit=False,
+        )
     await db.commit()
     return row
 

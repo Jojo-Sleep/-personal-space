@@ -22,11 +22,21 @@ export function toggleTodo(id, done) {
 
 /**
  * 新增待办。
+ *
+ * `source` 表示这条待办从备忘录里选出：带上 `{note_id, line}` 后，
+ * 后端会把两边待办的勾选状态双向同步。
  * @param {string} title 待办内容
+ * @param {boolean} [routine] 是否日常待办
+ * @param {{note_id: number, line: number}|null} [source] 备忘录来源
  * @returns {Promise<object>} `{id, title, progress:{done,total}}`
  */
-export function createTodo(title, routine = false) {
-  return post('/api/todos', { title, routine })
+export function createTodo(title, routine = false, source = null) {
+  const body = { title, routine }
+  if (source && source.note_id != null) {
+    body.note_id = source.note_id
+    body.line = source.line
+  }
+  return post('/api/todos', body)
 }
 
 /**
